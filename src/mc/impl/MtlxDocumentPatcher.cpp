@@ -387,6 +387,20 @@ void _PatchNodeNames(mx::DocumentPtr document)
       }
     }
 
+    mx::ElementPtr parent = node->getParent();
+    if (parent)
+    {
+      for (auto childIt = parent->traverseTree(); childIt != mx::TreeIterator::end(); ++childIt)
+      {
+        mx::InputPtr input = childIt.getElement()->asA<mx::Input>();
+
+        if (input && input->getNodeName() == oldName)
+        {
+          input->setNodeName(newName);
+        }
+      }
+    }
+
     node->setName(newName);
   }
 }
