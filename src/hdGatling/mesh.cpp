@@ -42,6 +42,7 @@ TF_DEFINE_PRIVATE_TOKENS(
   (st_1)
   (UV0)
   (UV1)
+  (UVMap)
   (map1)
   (tangents)
   (tangentSigns)
@@ -420,6 +421,7 @@ namespace
     _tokens->st_1,
     _tokens->UV0,
     _tokens->UV1,
+    _tokens->UVMap,
     _tokens->map1
   };
 

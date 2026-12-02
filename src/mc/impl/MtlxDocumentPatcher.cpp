@@ -569,7 +569,8 @@ void _PatchDefaultGeomprops(mx::DocumentPtr document)
                       geomprop == "st0" ||
                       geomprop == "st_0" ||
                       geomprop == "map1" ||
-                      geomprop == "UV0";
+                      geomprop == "UV0" ||
+                      geomprop == "UVMap";
 
     bool isTangent = (geomprop == "tangents");
 
