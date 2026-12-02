@@ -591,6 +591,8 @@ namespace gtl
     std::deque<uint32_t> readyIndices;
     uint32_t pendingLoads = (uint32_t) loadIndices.size();
 
+    constexpr static uint32_t MAX_READY_LOADS = 16; // limit loads to prevent memory exhaustion.
+
     for (uint32_t i : loadIndices)
     {
       m_threadPool.submit([&, i]() {
@@ -609,14 +611,15 @@ namespace gtl
         }
 
         {
-          std::lock_guard<std::mutex> lock(readyMutex);
+          std::unique_lock<std::mutex> lock(readyMutex);
           if (success)
           {
+            readyCv.wait(lock, [&]() { return readyIndices.size() < MAX_READY_LOADS; });
             readyIndices.push_back(i);
           }
           pendingLoads--;
         }
-        readyCv.notify_one();
+        readyCv.notify_all();
       });
     }
 
@@ -638,6 +641,8 @@ namespace gtl
         i = readyIndices.front();
         readyIndices.pop_front();
       }
+
+      readyCv.notify_all(); // wake workers waiting for a free ready slot.
 
       LoadRequest& request = loadRequests[i];
       requestImages[i] = createImage(request.path.c_str(), request.imageData, false, false);
