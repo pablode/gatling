@@ -148,6 +148,84 @@ void _PatchBoolValueMismatches(mx::DocumentPtr document)
   }
 }
 
+// Houdini's MaterialX-to-USD export writes boolean shader inputs as int attributes,
+// because VOP sockets have no boolean type. We fix issues like these using a general
+// approach of enforcing NodeDef input value types.
+void _PatchIncorrectNodeInputTypes(mx::DocumentPtr document)
+{
+  for (auto treeIt = document->traverseTree(); treeIt != mx::TreeIterator::end(); ++treeIt)
+  {
+    mx::ElementPtr elem = treeIt.getElement();
+
+    if (elem->getActiveSourceUri() != document->getSourceUri())
+    {
+      continue;
+    }
+
+    mx::NodePtr node = elem->asA<mx::Node>();
+    if (!node)
+    {
+      continue;
+    }
+
+    bool allowRoughMatch = true; // don't reject NodeDef with mismatching input type
+    mx::NodeDefPtr nodeDef = node->getNodeDef(mx::EMPTY_STRING, allowRoughMatch);
+    if (!nodeDef)
+    {
+      continue;
+    }
+
+    for (mx::InputPtr input : node->getInputs())
+    {
+      mx::InputPtr declaredInput = nodeDef->getActiveInput(input->getName());
+      if (!declaredInput)
+      {
+        continue;
+      }
+
+      const std::string& inputType = input->getType();
+      const std::string& declaredType = declaredInput->getType();
+
+      if (inputType == declaredType)
+      {
+        continue;
+      }
+
+      GB_WARN("{}:{} has type {} instead of {}; patching type",
+        node->getNamePath(), input->getName(), inputType, declaredType);
+
+      mx::ValuePtr value = input->getValue();
+      if (value)
+      {
+        // re-encode the stored value string
+        mx::ValuePtr convertedValue = mx::Value::createValueFromStrings(input->getValueString(), declaredType);
+
+        if (convertedValue)
+        {
+          input->setValueString(convertedValue->getValueString());
+        }
+        else if (declaredType == TYPE_BOOL && value->isA<int>())
+        {
+          input->setValue(value->asA<int>() != 0);
+        }
+        else if (declaredType == TYPE_INTEGER && value->isA<bool>())
+        {
+          input->setValue(value->asA<bool>() ? 1 : 0);
+        }
+        else
+        {
+          GB_WARN("{}:{} unable to convert {} to new type; removing value",
+            node->getNamePath(), input->getName(), input->getValueString());
+
+          input->removeAttribute(mx::ValueElement::VALUE_ATTRIBUTE); // use NodeDef default
+        }
+      }
+
+      input->setType(declaredType);
+    }
+  }
+}
+
 // Workaround for implicit type conversion issues found in many assets, for example OpenPBR Shader Playground.
 // Causes problems with the MDL backend: https://github.com/AcademySoftwareFoundation/MaterialX/issues/1038
 void _PatchImplicitTypeConversions(mx::DocumentPtr document)
@@ -822,6 +900,8 @@ namespace gtl
     mx::DocumentPtr docCopy = document->copy();
 
     _SanitizeFilePaths(docCopy);
+
+    _PatchIncorrectNodeInputTypes(docCopy);
 
     _PatchBoolValueMismatches(docCopy);
 
