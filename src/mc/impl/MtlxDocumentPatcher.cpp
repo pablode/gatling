@@ -753,9 +753,8 @@ void _RemoveNodeDefAndImpl(mx::DocumentPtr lib, std::string_view name)
   }
 }
 
-#if MATERIALX_VERSION >= 13900
 // Change the default UsdPreviewSurface opacity mode to 'presence'.
-void _PatchUsdPreviewSurfaceOpacityModeDefault(mx::DocumentPtr document)
+void _PatchUsdPreviewSurfaceOpacityModeDefault(const mx::DocumentPtr& document)
 {
   constexpr int OPACITY_MODE_PRESENCE = 1; // 'transparent' is 0
 
@@ -775,7 +774,6 @@ void _PatchUsdPreviewSurfaceOpacityModeDefault(mx::DocumentPtr document)
     opacityModeInput->setValue(OPACITY_MODE_PRESENCE, TYPE_INTEGER);
   }
 }
-#endif
 
 #ifdef OCIO
 void _PatchNonACESColorSpaces(mx::DocumentPtr document, ocio::ConstConfigRcPtr ocioConfig)
@@ -847,44 +845,65 @@ void _PatchNonACESColorSpaces(mx::DocumentPtr document, ocio::ConstConfigRcPtr o
 }
 #endif
 
+void _RemovePatchedNodeDefs(mx::DocumentPtr document)
+{
+#if MATERIALX_VERSION < 13940
+  _RemoveNodeDefAndImpl(document, "open_pbr_surface");
+#endif
+#if MATERIALX_VERSION < 13950
+  _RemoveNodeDefAndImpl(document, "UsdPreviewSurface");
+#endif
+}
+
+void _PatchDocumentWithCustomNodes(mx::DocumentPtr document, const std::string& customNodesPath)
+{
+  const mx::FilePath customNodesDir{customNodesPath};
+
+  mx::FileSearchPath searchPath;
+  searchPath.append(customNodesDir);
+
+  mx::DocumentPtr customNodes = mx::createDocument();
+  [[maybe_unused]] auto loadCustomNodeFile = [&](const char* fileName)
+  {
+    mx::FilePath filePath = customNodesDir / fileName;
+    if (!filePath.exists())
+    {
+      GB_ERROR("custom MaterialX library file {} missing", filePath.asString());
+      return;
+    }
+    mx::loadLibrary(filePath, customNodes, searchPath);
+  };
+
+#if MATERIALX_VERSION >= 13900 && MATERIALX_VERSION < 13940
+  // Workaround for incorrect rendering due to MDL codegen limitation, fixed by MaterialX PRs 2539, 2759
+  loadCustomNodeFile("open_pbr_surface.mtlx");
+#elif MATERIALX_VERSION == 13810
+  // Detect MaterialX 1.38.10-OpenPBR version so we can add a fallback impl if vanilla version is used
+  if (document->getNodeGraph("NG_mx39_open_pbr_surface_surfaceshader") != nullptr)
+  {
+    loadCustomNodeFile("open_pbr_surface_1_38.mtlx");
+  }
+#endif
+#if MATERIALX_VERSION < 13950
+  // Backwards compatible implementation with 'opacityMode' input
+  loadCustomNodeFile("usd_preview_surface.mtlx");
+#endif
+
+  _RemovePatchedNodeDefs(document);
+  document->importLibrary(customNodes);
+}
+
 namespace gtl
 {
   McMtlxDocumentPatcher::McMtlxDocumentPatcher([[maybe_unused]] const mx::DocumentPtr mtlxStdLib,
                                                const std::string& customNodesPath)
   {
-    const mx::FilePath customNodesDir{customNodesPath};
+    m_stdlib = mtlxStdLib->copy();
 
-    mx::FileSearchPath searchPath;
-    searchPath.append(customNodesDir);
+    _PatchDocumentWithCustomNodes(m_stdlib, customNodesPath);
 
-    m_customNodesDoc = mx::createDocument();
-
-    [[maybe_unused]] auto loadCustomNodeFile = [&](const char* fileName)
-    {
-      mx::FilePath filePath = customNodesDir / fileName;
-      if (!filePath.exists())
-      {
-        GB_ERROR("custom MaterialX library file {} missing", filePath.asString());
-        return;
-      }
-      mx::loadLibrary(filePath, m_customNodesDoc, searchPath);
-    };
-
-    // Workaround for incorrect rendering due to MDL codegen limitation, fixed by MaterialX PRs 2539, 2759
-#if MATERIALX_VERSION >= 13900 && MATERIALX_VERSION < 13940
-    loadCustomNodeFile("open_pbr_surface.mtlx");
-#elif MATERIALX_VERSION == 13810
-    // Detect MaterialX 1.38.10-OpenPBR version so we can add a fallback impl if vanilla version is used
-    if (mtlxStdLib->getNodeGraph("NG_mx39_open_pbr_surface_surfaceshader") != nullptr)
-    {
-      loadCustomNodeFile("open_pbr_surface_1_38.mtlx");
-    }
-#endif
-
-#if MATERIALX_VERSION >= 13900 && MATERIALX_VERSION < 13950
-    // Backwards compatible implementation with 'opacityMode' input
-    loadCustomNodeFile("usd_preview_surface.mtlx");
-#endif
+    m_stdlibUpsPresence = m_stdlib->copy();
+    _PatchUsdPreviewSurfaceOpacityModeDefault(m_stdlibUpsPresence);
 
 #ifdef OCIO
     m_ocioConfig = ocio::Config::CreateFromBuiltinConfig("cg-config-v1.0.0_aces-v1.3_ocio-v2.1");
@@ -895,9 +914,18 @@ namespace gtl
 #endif
   }
 
-  mx::DocumentPtr McMtlxDocumentPatcher::patch(const mx::DocumentPtr document, [[maybe_unused]] bool usdPreviewSurfacePresenceOverride)
+  mx::DocumentPtr McMtlxDocumentPatcher::patch(const mx::DocumentPtr document, bool usdPreviewSurfacePresenceOverride) const
   {
     mx::DocumentPtr docCopy = document->copy();
+
+    // Import stdlib with patched nodes.
+    mx::DocumentPtr stdlib = usdPreviewSurfacePresenceOverride ? m_stdlibUpsPresence : m_stdlib;
+#if MATERIALX_VERSION >= 13900
+    docCopy->setDataLibrary(stdlib);
+#else
+    _RemovePatchedNodeDefs(docCopy);
+    docCopy->importLibrary(stdlib);
+#endif
 
     _SanitizeFilePaths(docCopy);
 
@@ -913,29 +941,6 @@ namespace gtl
     }
 
     _PatchNodeNames(docCopy);
-
-    bool importCustomNodes = false;
-#if MATERIALX_VERSION >= 13810 && MATERIALX_VERSION < 13940
-    _RemoveNodeDefAndImpl(docCopy, "open_pbr_surface");
-
-    importCustomNodes = true;
-#endif
-#if MATERIALX_VERSION >= 13810 && MATERIALX_VERSION < 13950
-    _RemoveNodeDefAndImpl(docCopy, "UsdPreviewSurface");
-
-    importCustomNodes = true;
-#endif
-    if (importCustomNodes)
-    {
-      docCopy->importLibrary(m_customNodesDoc);
-    }
-
-#if MATERIALX_VERSION >= 13900
-    if (usdPreviewSurfacePresenceOverride)
-    {
-      _PatchUsdPreviewSurfaceOpacityModeDefault(docCopy);
-    }
-#endif
 
     // NOTE: this optimization is currently disabled due to a subtle bug with multi-output
     //       nodes in MaterialX (presumably it's an edge case in the flattening logic).

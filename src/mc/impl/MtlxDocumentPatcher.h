@@ -33,10 +33,11 @@ namespace gtl
   public:
     McMtlxDocumentPatcher(const MaterialX::DocumentPtr mtlxStdLib, const std::string& customNodesPath);
 
-    MaterialX::DocumentPtr patch(const MaterialX::DocumentPtr document, [[maybe_unused]] bool usdPreviewSurfacePresenceOverride);
+    MaterialX::DocumentPtr patch(const MaterialX::DocumentPtr document, [[maybe_unused]] bool usdPreviewSurfacePresenceOverride) const;
 
   private:
-    MaterialX::DocumentPtr m_customNodesDoc;
+    MaterialX::DocumentPtr m_stdlib;
+    MaterialX::DocumentPtr m_stdlibUpsPresence;
 #ifdef OCIO
     ocio::ConstConfigRcPtr m_ocioConfig;
 #endif

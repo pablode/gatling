@@ -264,7 +264,11 @@ namespace gtl
     try
     {
       mx::DocumentPtr doc = mx::createDocument();
+#if MATERIALX_VERSION >= 13900
+      doc->setDataLibrary(m_baseDoc);
+#else
       doc->importLibrary(m_baseDoc);
+#endif
       mx::readFromXmlString(doc, mtlxStr.data());
 
       return translate(doc, name, mdlSrc, subIdentifier, opacityClass, isAnimated, usdPreviewSurfacePresenceOverride);
