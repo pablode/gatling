@@ -69,7 +69,7 @@ namespace gtl
     GiImagePtr getFallbackImage();
 
     GiImagePtr createImage(const char* filePath, const ImgioImage& imageData,
-                           bool destroyImmediately, bool keepHdr);
+                           bool destroyImmediately);
 
   private:
     CgpuContext* m_ctx;

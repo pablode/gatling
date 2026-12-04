@@ -31,6 +31,7 @@
 #include <string.h>
 #include <inttypes.h>
 #include <charconv>
+#include <cstdlib>
 #include <condition_variable>
 #include <deque>
 #include <filesystem>
@@ -85,6 +86,18 @@ namespace
     case ImgioFormat::RGBA16_FLOAT: return CgpuImageFormat::R16G16B16A16Sfloat;
     case ImgioFormat::R32_FLOAT: return CgpuImageFormat::R32Sfloat;
     default: return CgpuImageFormat::Undefined;
+    }
+  }
+
+  uint32_t _GetBytesPerPixel(ImgioFormat format)
+  {
+    switch (format)
+    {
+    case ImgioFormat::RGBA8_UNORM: return 4;
+    case ImgioFormat::RGB16_FLOAT: return 6;
+    case ImgioFormat::RGBA16_FLOAT: return 8;
+    case ImgioFormat::R32_FLOAT: return 4;
+    default: return 4;
     }
   }
 
@@ -411,11 +424,11 @@ namespace gtl
 
     GB_LOG("read image \"{}\" ({:.2f} MiB)", filePath, imageData.size * BYTES_TO_MIB);
 
-    return createImage(filePath, imageData, destroyImmediately, keepHdr);
+    return createImage(filePath, imageData, destroyImmediately);
   }
 
   GiImagePtr GiTextureManager::createImage(const char* filePath, const ImgioImage& imageData,
-                                           bool destroyImmediately, bool keepHdr)
+                                           bool destroyImmediately)
   {
     CgpuImageCreateInfo createInfo = {
       .width = imageData.width,
@@ -427,7 +440,7 @@ namespace gtl
     GiImagePtr image = makeImagePtr(destroyImmediately);
 
     bool creationSuccessful = cgpuCreateImage(m_ctx, createInfo, image.get()) &&
-                              m_stager.stageToImage(&imageData.data[0], imageData.size, *image, imageData.width, imageData.height, 1, keepHdr ? 8 : 4);
+                              m_stager.stageToImage(imageData.data.data(), imageData.size, *image, imageData.width, imageData.height, 1, _GetBytesPerPixel(imageData.format));
 
     if (!creationSuccessful)
     {
@@ -645,7 +658,7 @@ namespace gtl
       readyCv.notify_all(); // wake workers waiting for a free ready slot.
 
       LoadRequest& request = loadRequests[i];
-      requestImages[i] = createImage(request.path.c_str(), request.imageData, false, false);
+      requestImages[i] = createImage(request.path.c_str(), request.imageData, false);
       request.imageData = {};
     }
 
