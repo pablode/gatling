@@ -24,6 +24,8 @@
 #include <pxr/base/gf/quath.h>
 #include <pxr/base/gf/quatf.h>
 #include <pxr/base/gf/quatd.h>
+#include <pxr/base/gf/vec2i.h>
+#include <pxr/base/gf/vec2f.h>
 #include <pxr/base/tf/diagnostic.h>
 #include <pxr/base/vt/array.h>
 #include <pxr/base/vt/types.h>
@@ -51,7 +53,16 @@ bool HdGatlingIsPrimvarTypeSupported(const VtValue& value)
     value.IsHolding<VtVec3iArray>() ||
     value.IsHolding<VtVec2iArray>() ||
     value.IsHolding<VtBoolArray>() ||
-    value.IsHolding<VtIntArray>();
+    value.IsHolding<VtIntArray>() ||
+    value.IsHolding<GfVec4f>() ||
+    value.IsHolding<GfVec3f>() ||
+    value.IsHolding<GfVec2f>() ||
+    value.IsHolding<float>() ||
+    value.IsHolding<GfVec4i>() ||
+    value.IsHolding<GfVec3i>() ||
+    value.IsHolding<GfVec2i>() ||
+    value.IsHolding<bool>() ||
+    value.IsHolding<int>();
 }
 
 GiPrimvarType HdGatlingGetGiPrimvarType(HdType type)
@@ -101,8 +112,14 @@ GiPrimvarInterpolation HdGatlingGetGiPrimvarInterpolation(HdInterpolation interp
   }
 }
 
-void HdGatlingConvertVtBoolArrayToVtIntArray(VtValue& values)
+void HdGatlingConvertAnyVtBoolToVtInt(VtValue& values)
 {
+  if (values.IsHolding<bool>())
+  {
+    values = values.UncheckedGet<bool>() ? 1 : 0;
+    return;
+  }
+
   auto boolArray = values.Get<VtBoolArray>();
   VtIntArray intArray(boolArray.size());
 
@@ -135,7 +152,7 @@ std::optional<GiPrimvarData> HdGatlingMakeGiPrimvarData(const SdfPath& id,
   // Gi doesn't natively support bool primvars; convert them to ints
   if (tupleType.type == HdTypeBool)
   {
-    HdGatlingConvertVtBoolArrayToVtIntArray(value);
+    HdGatlingConvertAnyVtBoolToVtInt(value);
     tupleType.type = HdTypeInt32;
   }
 

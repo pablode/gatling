@@ -668,7 +668,7 @@ std::optional<HdGatlingMesh::ProcessedPrimvar> HdGatlingMesh::_ProcessPrimvar(Hd
   // Gi doesn't natively support bool primvars; convert them to ints
   if (type == HdTypeBool)
   {
-    HdGatlingConvertVtBoolArrayToVtIntArray(boxedValues);
+    HdGatlingConvertAnyVtBoolToVtInt(boxedValues);
     type = HdTypeInt32;
   }
 

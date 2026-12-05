@@ -29,7 +29,7 @@ PXR_NAMESPACE_OPEN_SCOPE
 
 bool HdGatlingIsPrimvarTypeSupported(const VtValue& value);
 
-void HdGatlingConvertVtBoolArrayToVtIntArray(VtValue& values);
+void HdGatlingConvertAnyVtBoolToVtInt(VtValue& values);
 
 std::optional<gtl::GiPrimvarData> HdGatlingMakeGiPrimvarData(const SdfPath& id,
                                                              const TfToken& name,
