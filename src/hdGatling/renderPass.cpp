@@ -239,7 +239,14 @@ void HdGatlingRenderPass::_ConstructGiCamera(const HdCamera& camera, GiCameraDes
   giCamera.focalLength = focalLength;
   giCamera.clipStart = camera.GetClippingRange().GetMin();
   giCamera.clipEnd = camera.GetClippingRange().GetMax();
-  giCamera.exposure = camera.GetExposure();
+
+#if PXR_VERSION >= 2505
+  // The linear exposure scale is computed from exposure, exposure time, ISO, f-stop and responsivity
+  float linearExposureScale = camera.GetLinearExposureScale();
+#else
+  float linearExposureScale = std::exp2(camera.GetExposure());
+#endif
+  giCamera.exposureScale = linearExposureScale > 0.0f ? linearExposureScale : 1.0f;
 }
 
 void HdGatlingRenderPass::_UpdateGreyscaleChannelToRgb(HdRenderIndex* renderIndex)

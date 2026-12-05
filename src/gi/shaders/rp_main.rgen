@@ -492,7 +492,7 @@ void main()
 #endif
 
         // Radiance clamping
-        vec3 radiance = vec3(rayPayload.radiance);
+        vec3 radiance = vec3(rayPayload.radiance) * ubo.exposureScale;
         float maxValue = max(radiance.r, max(radiance.g, radiance.b));
         if (maxValue > ubo.maxSampleValue)
         {

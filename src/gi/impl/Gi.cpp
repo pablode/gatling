@@ -2073,7 +2073,7 @@ cleanup:
       ac.focalLength != bc.focalLength ||
       ac.clipStart != bc.clipStart ||
       ac.clipEnd != bc.clipEnd ||
-      ac.exposure != bc.exposure;
+      ac.exposureScale != bc.exposureScale;
 
     const GiRenderSettings& ars = a.renderSettings;
     const GiRenderSettings& brs = b.renderSettings;
@@ -2580,7 +2580,7 @@ cleanup:
         .lightIntensityMultiplier = renderSettings.lightIntensityMultiplier,
         .clipStart = params.camera.clipStart,
         .clipEnd = params.camera.clipEnd,
-        .sensorExposure = params.camera.exposure,
+        .exposureScale = params.camera.exposureScale,
         .frame = renderSettings.frame,
         .time = renderSettings.time,
       };

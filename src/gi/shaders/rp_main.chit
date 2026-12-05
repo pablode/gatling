@@ -138,7 +138,6 @@ void sampleLight(vec4 k4, vec3 surfacePos, out vec3 dirToLight, out float dist, 
         diffuseSpecularPacked = light.diffuseSpecularPacked;
     }
 
-    power *= exp2(ubo.sensorExposure);
     invPdf *= float(ubo.totalLightCount);
 }
 #endif
@@ -399,8 +398,6 @@ void main()
                 emission_intensity = mdl_backface_edf_emission_intensity(shading_state);
             }
 #endif
-
-            emission_intensity *= exp2(ubo.sensorExposure);
 
             radiance += throughput * edf_evaluate_data.edf * emission_intensity;
         }

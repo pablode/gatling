@@ -52,7 +52,7 @@ struct UniformData
   GI_FLOAT lightIntensityMultiplier;
   GI_FLOAT clipStart;
   GI_FLOAT clipEnd;
-  GI_FLOAT sensorExposure;
+  GI_FLOAT exposureScale;
   GI_FLOAT frame;
   GI_FLOAT time;
   GI_FLOAT padding0;
