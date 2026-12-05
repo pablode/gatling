@@ -495,7 +495,7 @@ namespace
           node->setInputValue("transmission", 1.0f);
           return node;
         }, McOpacityClassification::Transparent },
-#if MATERIALX_VERSION >= 13930 // MaterialX fallback behaviour changed
+#if MATERIALX_VERSION >= 13903 // MaterialX fallback behaviour changed
       { "custom", "connected opacity", [](mx::DocumentPtr doc) {
           auto constant = doc->addNode("constant", "C", "float");
           constant->setInputValue("value", 0.5f);

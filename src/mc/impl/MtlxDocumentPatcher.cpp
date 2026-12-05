@@ -847,10 +847,10 @@ void _PatchNonACESColorSpaces(mx::DocumentPtr document, ocio::ConstConfigRcPtr o
 
 void _RemovePatchedNodeDefs(mx::DocumentPtr document)
 {
-#if MATERIALX_VERSION < 13940
+#if MATERIALX_VERSION < 13904
   _RemoveNodeDefAndImpl(document, "open_pbr_surface");
 #endif
-#if MATERIALX_VERSION < 13950
+#if MATERIALX_VERSION < 13905
   _RemoveNodeDefAndImpl(document, "UsdPreviewSurface");
 #endif
 }
@@ -874,7 +874,7 @@ void _PatchDocumentWithCustomNodes(mx::DocumentPtr document, const std::string& 
     mx::loadLibrary(filePath, customNodes, searchPath);
   };
 
-#if MATERIALX_VERSION >= 13900 && MATERIALX_VERSION < 13940
+#if MATERIALX_VERSION >= 13900 && MATERIALX_VERSION < 13904
   // Workaround for incorrect rendering due to MDL codegen limitation, fixed by MaterialX PRs 2539, 2759
   loadCustomNodeFile("open_pbr_surface.mtlx");
 #elif MATERIALX_VERSION == 13810
@@ -884,7 +884,7 @@ void _PatchDocumentWithCustomNodes(mx::DocumentPtr document, const std::string& 
     loadCustomNodeFile("open_pbr_surface_1_38.mtlx");
   }
 #endif
-#if MATERIALX_VERSION < 13950
+#if MATERIALX_VERSION < 13905
   // Backwards compatible implementation with 'opacityMode' input
   loadCustomNodeFile("usd_preview_surface.mtlx");
 #endif
@@ -960,7 +960,7 @@ namespace gtl
     _PatchSecondaryTexcoordIndices(docCopy);
 
     _PatchGeomColorNodes(docCopy);
-#if MATERIALX_VERSION <= 13940
+#if MATERIALX_VERSION <= 13904
     _PatchFrameNodes(docCopy);
 #endif
 
