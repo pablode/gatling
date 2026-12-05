@@ -584,6 +584,12 @@ private:
 
     renderBuffer->Unmap();
 
+    // Dispose before comparison so that a failing assert does not leak GPU memory
+    HdRenderParam* renderParam = m_renderDelegate->GetRenderParam();
+    REQUIRE(renderParam);
+    renderBuffer->Finalize(renderParam);
+    m_renderDelegate->DestroyBprim(renderBuffer);
+
     std::string productName = product.name.GetString();
     auto paths = _MakeGraphicalTestPaths(productName);
 
@@ -596,12 +602,6 @@ private:
     REQUIRE(image->Write(testStorage, metadata));
 
     diffAgainstRef(byteValues, width, height, paths.refImg, paths.diffImg, namespacedSettings.errorPixelThreshold);
-
-    // Dispose of resources.
-    HdRenderParam* renderParam = m_renderDelegate->GetRenderParam();
-    REQUIRE(renderParam);
-    renderBuffer->Finalize(renderParam);
-    m_renderDelegate->DestroyBprim(renderBuffer);
   }
 
 public:
