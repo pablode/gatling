@@ -52,6 +52,65 @@ namespace
     return GB_FMT("::gatling_f{:x}", filePathHash);
   }
 
+  mi::base::Handle<const mi::neuraylib::IType_enum> _ExtractEnumType(const mi::neuraylib::IType* type)
+  {
+    mi::base::Handle<const mi::neuraylib::IType> current(type, mi::base::DUP_INTERFACE);
+
+    while (current)
+    {
+      mi::neuraylib::IType::Kind kind = current->get_kind();
+
+      if (kind == mi::neuraylib::IType::TK_ENUM)
+      {
+        return mi::base::Handle<const mi::neuraylib::IType_enum>(current->get_interface<mi::neuraylib::IType_enum>());
+      }
+
+      if (kind != mi::neuraylib::IType::TK_ALIAS)
+      {
+        break;
+      }
+
+      mi::base::Handle<const mi::neuraylib::IType_alias> alias(current->get_interface<mi::neuraylib::IType_alias>());
+      current = mi::base::Handle<const mi::neuraylib::IType>(alias->get_aliased_type());
+    }
+
+    return {};
+  }
+
+  // USD authors MDL enum inputs as integers, but MDL backend requires conversion for compilation.
+  bool _TryConvertToEnumValue(mi::neuraylib::IValue_factory* valueFactory,
+                              const mi::neuraylib::IType_list* parameterTypes,
+                              const mi::neuraylib::IFunction_definition* materialDefinition,
+                              std::string_view moduleName,
+                              const std::string& name,
+                              mi::base::Handle<mi::neuraylib::IValue>& value)
+  {
+    mi::Size parameterIndex = materialDefinition->get_parameter_index(name.c_str());
+    if (parameterIndex == mi::Size(-1))
+    {
+      return true;
+    }
+
+    mi::base::Handle<const mi::neuraylib::IType> parameterType(parameterTypes->get_type(parameterIndex));
+    mi::base::Handle<const mi::neuraylib::IType_enum> enumType = _ExtractEnumType(parameterType.get());
+    if (!enumType)
+    {
+      return true;
+    }
+
+    mi::base::Handle<const mi::neuraylib::IValue_int> intValue(value->get_interface<mi::neuraylib::IValue_int>());
+    mi::base::Handle<mi::neuraylib::IValue_enum> enumValue(valueFactory->create_enum(enumType.get()));
+
+    if (!intValue || !enumValue || enumValue->set_value(intValue->get_value()) != 0)
+    {
+      GB_ERROR("{}: invalid value for enum input '{}'; using MDL default", moduleName, name);
+      return false;
+    }
+
+    value = mi::base::Handle<mi::neuraylib::IValue>(enumValue);
+    return true;
+  }
+
   mi::base::Handle<mi::neuraylib::IValue> _TranslateParameterValue(mi::neuraylib::IMdl_execution_context* context,
                                                                    mi::base::Handle<mi::neuraylib::ITransaction> transaction,
                                                                    const mi::base::Handle<mi::neuraylib::IMdl_factory>& mdlFactory,
@@ -261,6 +320,8 @@ namespace gtl
 
       paramList = ef->create_expression_list();
 
+      mi::base::Handle<const mi::neuraylib::IType_list> parameterTypes(materialDefinition->get_parameter_types());
+
       for (const auto& nameValuePair : params)
       {
         mi::base::Handle<mi::neuraylib::IValue> value = _TranslateParameterValue(context, m_transaction, m_factory, tf, vf, nameValuePair.second);
@@ -270,9 +331,15 @@ namespace gtl
           continue;
         }
 
-        mi::base::Handle<mi::neuraylib::IExpression> expr(ef->create_constant(value.get()));
-
+        bool isInt = value->get_kind() == mi::neuraylib::IValue::VK_INT;
         const std::string& name = nameValuePair.first;
+
+        if (isInt && !_TryConvertToEnumValue(vf.get(), parameterTypes.get(), materialDefinition.get(), moduleName, name, value))
+        {
+          continue;
+        }
+
+        mi::base::Handle<mi::neuraylib::IExpression> expr(ef->create_constant(value.get()));
         paramList->add_expression(name.c_str(), expr.get());
       }
     }
