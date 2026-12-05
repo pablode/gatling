@@ -28,6 +28,7 @@
 #include <atomic>
 #include <cassert>
 #include <filesystem>
+#include <system_error>
 
 namespace fs = std::filesystem;
 
@@ -43,6 +44,12 @@ namespace
   {
     uint32_t uniqueId = ++s_idCounter;
     return GB_FMT("::gatling::{}_{}", uniqueId, identifier);
+  }
+
+  std::string _MakeFileModuleName(std::string_view filePath)
+  {
+    size_t filePathHash = std::hash<std::string_view>{}(filePath);
+    return GB_FMT("::gatling_f{:x}", filePathHash);
   }
 
   mi::base::Handle<mi::neuraylib::IValue> _TranslateParameterValue(mi::neuraylib::IMdl_execution_context* context,
@@ -154,13 +161,32 @@ namespace gtl
                                               mi::base::Handle<mi::neuraylib::ICompiled_material>& compiledMaterial,
                                               const McMaterialParameters& params)
   {
-    std::string fileDir = fs::path(filePath).parent_path().string();
-    std::string moduleName = GB_FMT("::{}", fs::path(filePath).stem().string());
+    std::error_code errorCode;
+    fs::path absolutePath = fs::absolute(fs::path(filePath), errorCode);
+    if (errorCode)
+    {
+      GB_ERROR("failed to resolve MDL file path \"{}\": {}", filePath, errorCode.message());
+      return false;
+    }
+
+    // Normalize path so that multiple ways of spelling it resolve to the same module
+    fs::path canonicalPath = fs::weakly_canonical(absolutePath, errorCode);
+    if (errorCode)
+    {
+      GB_ERROR("failed to resolve MDL file path \"{}\": {}", filePath, errorCode.message());
+      return false;
+    }
+
+    fs::path fileDir = canonicalPath.parent_path();
+    std::string filePathStr = canonicalPath.string();
+    std::string moduleName = _MakeFileModuleName(filePathStr);
 
     auto modCreateFunc = [&](mi::neuraylib::IMdl_execution_context* context)
     {
       mi::base::Handle<McMdlEntityResolverUserData> userData(new McMdlEntityResolverUserData());
-      userData->dirPrefix = fileDir;
+      userData->dirPrefix = fileDir.string();
+      userData->entryModuleName = moduleName;
+      userData->entryFilePath = filePathStr;
 
       // pass to entity resolver
       GB_EXPECT(!context->set_option("user_data", userData.get()), MDL_OPTION_ERROR);

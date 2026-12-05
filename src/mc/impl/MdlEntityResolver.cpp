@@ -101,6 +101,12 @@ namespace gtl
 
     if (userData)
     {
+      // Files with the same stem in different directories have distinct entry-module names
+      if (module_name && userData->entryModuleName == module_name)
+      {
+        return new McMdlResolvedModule(m_impExpApi, module_name, userData->entryFilePath);
+      }
+
       // Weird edge case found in some of the assets
       const char* newModuleName = module_name;
       if (strlen(newModuleName) > 2 && newModuleName[0] == '.' && newModuleName[1] == ':' && newModuleName[2] == ':')
