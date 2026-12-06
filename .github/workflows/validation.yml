@@ -20,6 +20,14 @@ jobs:
     name: Build for Blender 5.3
     uses: ./.github/workflows/build-blender53.yml
 
+  build-usd2611:
+    name: Build for USD v26.11
+    uses: ./.github/workflows/build-usd.yml
+    with:
+      usd-version: 26.11
+      run-graphical-tests: true
+      upload-test-artifacts: true
+
   build-usd2608:
     name: Build for USD v26.08
     uses: ./.github/workflows/build-usd.yml
