@@ -38,7 +38,10 @@
 #include <pxr/usd/ar/resolver.h>
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usdGeom/camera.h>
+#include <pxr/usd/usdGeom/primvarsAPI.h>
+#include <pxr/usd/usdShade/material.h>
 #include <pxr/usdImaging/usdImaging/delegate.h>
+#include <pxr/usdImaging/usdImaging/primvarUtils.h>
 
 #include <algorithm>
 #include <memory>
@@ -55,6 +58,42 @@ TF_DEFINE_PRIVATE_TOKENS(
 
 namespace
 {
+  // Legacy UsdImagingDelegate does not expose primvars authored on material prims.
+  class _SceneDelegate final : public UsdImagingDelegate
+  {
+  public:
+    _SceneDelegate(HdRenderIndex* renderIndex, const UsdStageRefPtr& stage)
+      : UsdImagingDelegate(renderIndex, SdfPath::AbsoluteRootPath())
+      , _stage(stage)
+    {
+    }
+
+    HdPrimvarDescriptorVector GetPrimvarDescriptors(const SdfPath& id, HdInterpolation interpolation) override
+    {
+      HdPrimvarDescriptorVector descriptors = UsdImagingDelegate::GetPrimvarDescriptors(id, interpolation);
+
+      UsdPrim prim = _stage->GetPrimAtPath(id);
+      if (!prim || !prim.IsA<UsdShadeMaterial>())
+      {
+        return descriptors;
+      }
+
+      for (const UsdGeomPrimvar& primvar : UsdGeomPrimvarsAPI(prim).GetAuthoredPrimvars())
+      {
+        HdInterpolation primvarInterpolation = UsdImagingUsdToHdInterpolation(primvar.GetInterpolation());
+        if (primvarInterpolation == interpolation)
+        {
+          descriptors.emplace_back(primvar.GetPrimvarName(), primvarInterpolation);
+        }
+      }
+
+      return descriptors;
+    }
+
+  private:
+    UsdStageRefPtr _stage;
+  };
+
   HdCamera* _FindCamera(UsdStageRefPtr& stage, HdRenderIndex* renderIndex, std::string& settingsCameraPath)
   {
     SdfPath cameraPath;
@@ -152,7 +191,7 @@ int main(int argc, const char* argv[])
   std::unique_ptr<HdRenderIndex> renderIndex(HdRenderIndex::New(renderDelegate, HdDriverVector()));
   TF_AXIOM(renderIndex.get());
 
-  std::unique_ptr<UsdImagingDelegate> sceneDelegate = std::make_unique<UsdImagingDelegate>(renderIndex.get(), SdfPath::AbsoluteRootPath());
+  std::unique_ptr<UsdImagingDelegate> sceneDelegate = std::make_unique<_SceneDelegate>(renderIndex.get(), stage);
   sceneDelegate->Populate(stage->GetPseudoRoot());
   sceneDelegate->SetTime(0);
   sceneDelegate->SetRefineLevelFallback(4);
