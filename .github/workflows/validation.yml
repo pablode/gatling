@@ -20,7 +20,7 @@ jobs:
     name: Build for Blender 5.3
     uses: ./.github/workflows/build-blender53.yml
 
-  build-2608:
+  build-usd2608:
     name: Build for USD v26.08
     uses: ./.github/workflows/build-usd.yml
     with:
@@ -28,7 +28,7 @@ jobs:
       run-graphical-tests: true
       upload-test-artifacts: true
 
-  build-2605:
+  build-usd2605:
     name: Build for USD v26.05
     uses: ./.github/workflows/build-usd.yml
     with:
@@ -36,7 +36,7 @@ jobs:
       run-graphical-tests: true
       upload-test-artifacts: true
 
-  build-2603:
+  build-usd2603:
     name: Build for USD v26.03
     uses: ./.github/workflows/build-usd.yml
     with:
@@ -44,7 +44,7 @@ jobs:
       run-graphical-tests: true
       upload-test-artifacts: true
 
-  build-2511:
+  build-usd2511:
     name: Build for USD v25.11
     uses: ./.github/workflows/build-usd.yml
     with:
@@ -52,7 +52,7 @@ jobs:
       run-graphical-tests: true
       upload-test-artifacts: true
 
-  build-2508:
+  build-usd2508:
     name: Build for USD v25.08
     uses: ./.github/workflows/build-usd.yml
     with:
@@ -60,7 +60,7 @@ jobs:
       run-graphical-tests: true
       upload-test-artifacts: true
 
-  build-2505:
+  build-usd2505:
     name: Build for USD v25.05
     uses: ./.github/workflows/build-usd.yml
     with:
@@ -68,14 +68,14 @@ jobs:
       run-graphical-tests: true
       upload-test-artifacts: true
 
-  build-2502:
+  build-usd2502:
     name: Build for USD v25.02
     uses: ./.github/workflows/build-usd.yml
     with:
       usd-version: 25.02
       upload-test-artifacts: true
 
-  build-2411:
+  build-usd2411:
     name: Build for USD v24.11
     uses: ./.github/workflows/build-usd.yml
     with:
