@@ -387,6 +387,10 @@ namespace gtl
     CgpuBuffer buffer
   );
 
+  uint32_t cgpuGetImageFormatBpp(
+    CgpuImageFormat format
+  );
+
   bool cgpuCreateImage(
     CgpuContext* ctx,
     CgpuImageCreateInfo createInfo,

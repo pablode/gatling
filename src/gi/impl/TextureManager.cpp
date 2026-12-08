@@ -88,16 +88,6 @@ namespace
     }
   }
 
-  uint32_t _GetBytesPerPixel(ImgioFormat format)
-  {
-    switch (format)
-    {
-    case ImgioFormat::Rgba8Unorm: return 4;
-    case ImgioFormat::Rgba16Float: return 8;
-    case ImgioFormat::R32Float: return 4;
-    default: return 4;
-    }
-  }
 
   enum class UvTileMode
   {
@@ -438,7 +428,7 @@ namespace gtl
     GiImagePtr image = makeImagePtr(destroyImmediately);
 
     bool creationSuccessful = cgpuCreateImage(m_ctx, createInfo, image.get()) &&
-                              m_stager.stageToImage(imageData.data.data(), imageData.size, *image, imageData.width, imageData.height, 1, _GetBytesPerPixel(imageData.format));
+                              m_stager.stageToImage(imageData.data.data(), imageData.size, *image, imageData.width, imageData.height, 1, cgpuGetImageFormatBpp(createInfo.format));
 
     if (!creationSuccessful)
     {

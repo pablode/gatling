@@ -351,7 +351,7 @@ namespace gtl
     }
   }
 
-  static uint32_t cgpuGetImageFormatBpp(CgpuImageFormat format)
+  uint32_t cgpuGetImageFormatBpp(CgpuImageFormat format)
   {
     switch (format)
     {
