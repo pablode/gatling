@@ -82,7 +82,6 @@ namespace
     switch (format)
     {
     case ImgioFormat::RGBA8_UNORM: return CgpuImageFormat::R8G8B8A8Unorm;
-    case ImgioFormat::RGB16_FLOAT: return CgpuImageFormat::R16G16B16Sfloat;
     case ImgioFormat::RGBA16_FLOAT: return CgpuImageFormat::R16G16B16A16Sfloat;
     case ImgioFormat::R32_FLOAT: return CgpuImageFormat::R32Sfloat;
     default: return CgpuImageFormat::Undefined;
@@ -94,7 +93,6 @@ namespace
     switch (format)
     {
     case ImgioFormat::RGBA8_UNORM: return 4;
-    case ImgioFormat::RGB16_FLOAT: return 6;
     case ImgioFormat::RGBA16_FLOAT: return 8;
     case ImgioFormat::R32_FLOAT: return 4;
     default: return 4;

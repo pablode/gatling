@@ -28,7 +28,6 @@ namespace gtl
   {
     UNSUPPORTED,
     RGBA8_UNORM,
-    RGB16_FLOAT,
     RGBA16_FLOAT,
     R32_FLOAT
   };
