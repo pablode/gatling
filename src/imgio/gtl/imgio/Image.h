@@ -26,15 +26,15 @@ namespace gtl
 {
   enum class ImgioFormat
   {
-    UNSUPPORTED,
-    RGBA8_UNORM,
-    RGBA16_FLOAT,
-    R32_FLOAT
+    Unsupported,
+    Rgba8Unorm,
+    Rgba16Float,
+    R32Float
   };
 
   struct ImgioImage
   {
-    ImgioFormat format = ImgioFormat::RGBA8_UNORM;
+    ImgioFormat format = ImgioFormat::Rgba8Unorm;
     uint32_t width;
     uint32_t height;
     size_t size;

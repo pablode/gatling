@@ -65,7 +65,7 @@ void _LoadImageHdr(const char* fileName, const std::vector<half>& ref,
 
   REQUIRE(_ReadFile(fs::path(IMGIO_TESTENV_DIR) / fileName, fileData));
   REQUIRE_EQ(ImgioLoadImage(&fileData[0], fileData.size(), &img, flags | ImgioLoadFlags::KeepHdr), ImgioError::None);
-  CHECK_EQ(img.format, ImgioFormat::RGBA16_FLOAT);
+  CHECK_EQ(img.format, ImgioFormat::Rgba16Float);
 
   std::vector<uint8_t> refBytes(ref.size() * sizeof(half));
   memcpy(refBytes.data(), ref.data(), refBytes.size());

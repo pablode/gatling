@@ -50,7 +50,7 @@ namespace gtl
 
     img->width = (uint32_t) width;
     img->height = (uint32_t) height;
-    img->format = ImgioFormat::RGBA8_UNORM;
+    img->format = ImgioFormat::Rgba8Unorm;
     img->size = size_t(img->width) * img->height * 4;
     img->data.resize(img->size);
     memcpy(&img->data[0], rgbaData, img->size);

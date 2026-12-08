@@ -348,7 +348,7 @@ namespace gtl
       img->height = (dw.max.y - dw.min.y + 1);
       img->size = size_t(img->width) * size_t(img->height) * bytesPerPixel;
       img->data.resize(img->size);
-      img->format = keepHdr ? ImgioFormat::RGBA16_FLOAT : ImgioFormat::RGBA8_UNORM;
+      img->format = keepHdr ? ImgioFormat::Rgba16Float : ImgioFormat::Rgba8Unorm;
 
       _DecodeRgba(data, size, layout, img, keepHdr, greyscaleChannelToRgb);
     }

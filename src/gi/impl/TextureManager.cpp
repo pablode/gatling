@@ -81,9 +81,9 @@ namespace
   {
     switch (format)
     {
-    case ImgioFormat::RGBA8_UNORM: return CgpuImageFormat::R8G8B8A8Unorm;
-    case ImgioFormat::RGBA16_FLOAT: return CgpuImageFormat::R16G16B16A16Sfloat;
-    case ImgioFormat::R32_FLOAT: return CgpuImageFormat::R32Sfloat;
+    case ImgioFormat::Rgba8Unorm: return CgpuImageFormat::R8G8B8A8Unorm;
+    case ImgioFormat::Rgba16Float: return CgpuImageFormat::R16G16B16A16Sfloat;
+    case ImgioFormat::R32Float: return CgpuImageFormat::R32Sfloat;
     default: return CgpuImageFormat::Undefined;
     }
   }
@@ -92,9 +92,9 @@ namespace
   {
     switch (format)
     {
-    case ImgioFormat::RGBA8_UNORM: return 4;
-    case ImgioFormat::RGBA16_FLOAT: return 8;
-    case ImgioFormat::R32_FLOAT: return 4;
+    case ImgioFormat::Rgba8Unorm: return 4;
+    case ImgioFormat::Rgba16Float: return 8;
+    case ImgioFormat::R32Float: return 4;
     default: return 4;
     }
   }
@@ -415,7 +415,7 @@ namespace gtl
     ImgioLoadFlags loadFlags = _MakeLoadFlags(keepHdr, m_greyscaleChannelToRgb);
 
     ImgioImage imageData;
-    if (!_ReadImage(filePath, m_assetReader, &imageData, loadFlags) || imageData.format == ImgioFormat::UNSUPPORTED)
+    if (!_ReadImage(filePath, m_assetReader, &imageData, loadFlags) || imageData.format == ImgioFormat::Unsupported)
     {
       return nullptr;
     }
@@ -610,7 +610,7 @@ namespace gtl
         LoadRequest& request = loadRequests[i];
 
         bool success = _ReadImage(request.path.c_str(), m_assetReader, &request.imageData, loadFlags) &&
-                       request.imageData.format != ImgioFormat::UNSUPPORTED;
+                       request.imageData.format != ImgioFormat::Unsupported;
 
         if (success)
         {

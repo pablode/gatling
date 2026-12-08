@@ -72,7 +72,7 @@ namespace gtl
 
     img->width = ihdr.width;
     img->height = ihdr.height;
-    img->format = ImgioFormat::RGBA8_UNORM;
+    img->format = ImgioFormat::Rgba8Unorm;
 
     spng_ctx_free(ctx);
 

@@ -57,7 +57,7 @@ namespace gtl
 
     img->size = size_t(img->width) * img->height * bytesPerPixel;
     img->data.resize(img->size, 0);
-    img->format = keepHdr ? ImgioFormat::RGBA16_FLOAT : ImgioFormat::RGBA8_UNORM;
+    img->format = keepHdr ? ImgioFormat::Rgba16Float : ImgioFormat::Rgba8Unorm;
 
     const float* floatDataIn = (const float*) hdrData;
     uint8_t* byteDataOut = &img->data[0];

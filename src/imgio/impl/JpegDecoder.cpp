@@ -48,7 +48,7 @@ namespace gtl
     img->height = (uint32_t) height;
 
     int pixelFormat = TJPF_RGBA;
-    img->format = ImgioFormat::RGBA8_UNORM;
+    img->format = ImgioFormat::Rgba8Unorm;
     img->size = size_t(img->width) * img->height * tjPixelSize[pixelFormat];
     img->data.resize(img->size);
 

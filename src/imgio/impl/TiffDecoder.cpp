@@ -59,7 +59,7 @@ namespace gtl
       return ImgioError::Decode;
     }
 
-    img->format = ImgioFormat::RGBA8_UNORM;
+    img->format = ImgioFormat::Rgba8Unorm;
     img->size = size_t(img->width) * img->height * 4;
     img->data.resize(img->size);
 
