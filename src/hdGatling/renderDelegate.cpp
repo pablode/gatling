@@ -384,7 +384,7 @@ TfToken HdGatlingRenderDelegate::GetMaterialBindingPurpose() const
 
 TfTokenVector HdGatlingRenderDelegate::GetMaterialRenderContexts() const
 {
-  return TfTokenVector{ HdGatlingRenderContexts->mtlx, HdGatlingRenderContexts->mdl };
+  return TfTokenVector{ HdGatlingRenderContexts->mtlx, HdGatlingRenderContexts->mdl, HdGatlingRenderContexts->usdpreviewsurface };
 }
 
 TfTokenVector HdGatlingRenderDelegate::GetShaderSourceTypes() const

@@ -55,7 +55,8 @@ PXR_NAMESPACE_OPEN_SCOPE
 
 #define HD_GATLING_RENDER_CONTEXT_TOKENS             \
   (mdl)                                              \
-  (mtlx)
+  (mtlx)                                             \
+  (usdpreviewsurface)
 
 #define HD_GATLING_NODE_CONTEXT_TOKENS               \
   (mdl)                                              \
