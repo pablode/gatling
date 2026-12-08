@@ -340,8 +340,14 @@ namespace gtl
   {
     switch (format)
     {
+    case CgpuImageFormat::R8Unorm:
+      return MTL::PixelFormatR8Unorm;
+    case CgpuImageFormat::R8G8Unorm:
+      return MTL::PixelFormatRG8Unorm;
     case CgpuImageFormat::R8G8B8A8Unorm:
       return MTL::PixelFormatRGBA8Unorm;
+    case CgpuImageFormat::R16G16Sfloat:
+      return MTL::PixelFormatRG16Float;
     case CgpuImageFormat::R16G16B16A16Sfloat:
       return MTL::PixelFormatRGBA16Float;
     case CgpuImageFormat::R32Sfloat:
@@ -355,7 +361,12 @@ namespace gtl
   {
     switch (format)
     {
+    case CgpuImageFormat::R8Unorm:
+      return 1;
+    case CgpuImageFormat::R8G8Unorm:
+      return 2;
     case CgpuImageFormat::R8G8B8A8Unorm:
+    case CgpuImageFormat::R16G16Sfloat:
     case CgpuImageFormat::R32Sfloat:
       return 4;
     case CgpuImageFormat::R16G16B16A16Sfloat:

@@ -67,7 +67,10 @@ namespace gtl
   enum class CgpuImageFormat
   {
     Undefined = 0,
+    R8Unorm = 9,
+    R8G8Unorm = 16,
     R8G8B8A8Unorm = 37,
+    R16G16Sfloat = 83,
     R16G16B16A16Sfloat = 97,
     R32Sfloat = 100
   };
