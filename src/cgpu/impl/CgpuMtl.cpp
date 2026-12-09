@@ -357,25 +357,6 @@ namespace gtl
     }
   }
 
-  uint32_t cgpuGetImageFormatBpp(CgpuImageFormat format)
-  {
-    switch (format)
-    {
-    case CgpuImageFormat::R8Unorm:
-      return 1;
-    case CgpuImageFormat::R8G8Unorm:
-      return 2;
-    case CgpuImageFormat::R8G8B8A8Unorm:
-    case CgpuImageFormat::R16G16Sfloat:
-    case CgpuImageFormat::R32Sfloat:
-      return 4;
-    case CgpuImageFormat::R16G16B16A16Sfloat:
-      return 8;
-    default:
-      GB_FATAL("unhandled image format");
-    }
-  }
-
   static MTL::SamplerAddressMode cgpuTranslateAddressMode(CgpuSamplerAddressMode mode)
   {
     switch (mode)

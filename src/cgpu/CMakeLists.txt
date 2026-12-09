@@ -8,6 +8,7 @@ add_library(
   cgpu STATIC
   gtl/cgpu/Cgpu.h
   ${CGPU_IMPL_FILE_NAME}
+  impl/CgpuCommon.cpp
   impl/ShaderReflection.cpp
   impl/ShaderReflection.h
 )
