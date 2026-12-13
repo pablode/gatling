@@ -964,9 +964,9 @@ namespace gtl
     _PatchFrameNodes(docCopy);
 #endif
 
-    _PatchDefaultGeomprops(docCopy);
-
     _PatchGeompropPrimvarPrefix(docCopy);
+
+    _PatchDefaultGeomprops(docCopy);
 
 #ifdef OCIO
     if (m_ocioConfig)
