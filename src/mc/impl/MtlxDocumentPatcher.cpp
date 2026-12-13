@@ -21,7 +21,9 @@
 #include <MaterialXFormat/File.h>
 #include <MaterialXFormat/Util.h>
 
+#include <unordered_map>
 #include <unordered_set>
+#include <vector>
 #include <assert.h>
 #include <ctype.h>
 
@@ -85,6 +87,202 @@ void _SanitizeFilePaths(mx::DocumentPtr document)
     portElem->setValue(path, mx::FILENAME_TYPE_STRING);
   }
 }
+
+// The next three functions are a reimplementation of MaterialX's GraphElement::flattenSubgraphs
+// with the bugfix from MR 3152 applied.
+using MxPortElementVec = std::vector<mx::PortElementPtr>;
+using MxSubNodeMap = std::unordered_map<mx::NodePtr, mx::NodePtr>;
+using MxDownstreamPortMap = std::unordered_map<mx::NodePtr, MxPortElementVec>;
+
+void _UpdateFlattenedNodeInputs(mx::NodeGraphPtr graph, mx::NodePtr processNode, mx::ConstInterfaceElementPtr decl,
+                                const MxSubNodeMap& subNodeMap, MxDownstreamPortMap& downstreamPortMap)
+{
+  mx::DocumentPtr doc = graph->getDocument();
+
+  for (const auto& subNodePair : subNodeMap)
+  {
+    mx::NodePtr sourceSubNode = subNodePair.first;
+    mx::NodePtr destSubNode = subNodePair.second;
+
+    for (mx::PortElementPtr sourcePort : downstreamPortMap[sourceSubNode])
+    {
+      if (!sourcePort->isA<mx::Input>())
+      {
+        continue;
+      }
+
+      const mx::NodePtr parent = sourcePort->getParent()->asA<mx::Node>();
+      if (!parent)
+      {
+        continue;
+      }
+
+      auto it = subNodeMap.find(parent);
+      if (it == subNodeMap.end())
+      {
+        continue;
+      }
+
+      const mx::string& sourcePortName = sourcePort->getName();
+      const mx::string& destNodeName = destSubNode->getName();
+
+      mx::InputPtr processNodeInput = it->second->getInput(sourcePortName);
+      if (!processNodeInput)
+      {
+        continue;
+      }
+
+      processNodeInput->setNodeName(destNodeName);
+    }
+
+    for (mx::InputPtr destInput : destSubNode->getInputs())
+    {
+      if (!destInput->hasInterfaceName())
+      {
+        continue;
+      }
+
+      const mx::string& destInterfaceName = destInput->getInterfaceName();
+
+      mx::InputPtr sourceInput = processNode->getInput(destInterfaceName);
+      if (sourceInput)
+      {
+        destInput->copyContentFrom(sourceInput);
+
+        mx::NodePtr connectedNode = destInput->getConnectedNode();
+        if (connectedNode && downstreamPortMap.count(connectedNode) > 0)
+        {
+          downstreamPortMap[connectedNode] = connectedNode->getDownstreamPorts();
+        }
+
+        continue;
+      }
+
+      mx::InputPtr declInput = decl ? decl->getActiveInput(destInterfaceName) : nullptr;
+      if (declInput && declInput->hasValueString())
+      {
+        const mx::string& valueStr = declInput->getValueString();
+        destInput->setValueString(valueStr);
+      }
+
+      if (declInput && declInput->hasDefaultGeomPropString())
+      {
+        const mx::string& geomPropString = declInput->getDefaultGeomPropString();
+
+        mx::ConstGeomPropDefPtr geomPropDef = doc->getGeomPropDef(geomPropString);
+        if (geomPropDef)
+        {
+          mx::NodePtr geomNode = graph->addGeomNode(geomPropDef, "geomNode");
+          destInput->setConnectedNode(geomNode);
+        }
+      }
+
+      destInput->removeAttribute(mx::ValueElement::INTERFACE_NAME_ATTRIBUTE);
+    }
+  }
+}
+
+void _RedirectSubgraphOutputs(mx::NodeGraphPtr sourceSubGraph, const MxSubNodeMap& subNodeMap,
+                              const MxPortElementVec& downstreamPorts)
+{
+  for (mx::PortElementPtr downstreamPort : downstreamPorts)
+  {
+    const mx::string& outputStr = downstreamPort->getOutputString();
+
+    mx::OutputPtr subGraphOutput = sourceSubGraph->getOutput(outputStr);
+    if (!subGraphOutput)
+    {
+      std::vector<mx::OutputPtr> outputs = sourceSubGraph->getOutputs();
+      if (outputs.empty())
+      {
+        continue;
+      }
+      subGraphOutput = outputs.front();
+    }
+
+    std::string sourceNodeName = subGraphOutput->getNodeName();
+    mx::NodePtr sourceSubNode = sourceSubGraph->getNode(sourceNodeName);
+
+    auto it = sourceSubNode ? subNodeMap.find(sourceSubNode) : subNodeMap.end();
+    if (it != subNodeMap.end())
+    {
+      sourceNodeName = it->second->getName();
+    }
+
+    const mx::string& subGraphOutputStr = subGraphOutput->getOutputString();
+    downstreamPort->setOutputString(subGraphOutputStr);
+    downstreamPort->setNodeName(sourceNodeName);
+  }
+}
+
+void _FlattenSubgraphs(mx::NodeGraphPtr graph)
+{
+  std::vector<mx::NodePtr> nodeQueue = graph->getNodes();
+
+  while (!nodeQueue.empty())
+  {
+    std::vector<mx::NodePtr> processNodeVec;
+    std::unordered_map<mx::NodePtr, mx::NodeGraphPtr> graphImplMap;
+    std::unordered_map<mx::NodePtr, mx::ConstInterfaceElementPtr> declarationMap;
+    MxDownstreamPortMap downstreamPortMap;
+
+    for (mx::NodePtr node : nodeQueue)
+    {
+      mx::InterfaceElementPtr impl = node->getImplementation();
+      mx::NodeGraphPtr subGraph = impl ? impl->asA<mx::NodeGraph>() : nullptr;
+      if (!subGraph)
+      {
+        continue;
+      }
+
+      processNodeVec.push_back(node);
+      graphImplMap[node] = subGraph;
+      declarationMap[node] = node->getDeclaration();
+      downstreamPortMap[node] = node->getDownstreamPorts();
+
+      for (mx::NodePtr sourceSubNode : subGraph->getNodes())
+      {
+        downstreamPortMap[sourceSubNode] = sourceSubNode->getDownstreamPorts();
+      }
+    }
+
+    nodeQueue.clear();
+
+    for (mx::NodePtr processNode : processNodeVec)
+    {
+      mx::NodeGraphPtr sourceSubGraph = graphImplMap[processNode];
+      const mx::string& processNodeName = processNode->getName();
+
+      MxSubNodeMap subNodeMap;
+      for (mx::NodePtr sourceSubNode : sourceSubGraph->getNodes())
+      {
+        const mx::string& sourceNodeName = sourceSubNode->getName();
+        std::string destName = graph->createValidChildName(sourceNodeName);
+
+        const mx::string& sourceNodeCategory = sourceSubNode->getCategory();
+        mx::NodePtr destSubNode = graph->addNode(sourceNodeCategory, destName);
+
+        destSubNode->copyContentFrom(sourceSubNode);
+
+        const mx::string& destNodeName = destSubNode->getName();
+        int processNodeChildIndex = graph->getChildIndex(processNodeName);
+        graph->setChildIndex(destNodeName, processNodeChildIndex);
+
+        subNodeMap[sourceSubNode] = destSubNode;
+        nodeQueue.push_back(destSubNode);
+      }
+
+      mx::ConstInterfaceElementPtr decl = declarationMap[processNode];
+      _UpdateFlattenedNodeInputs(graph, processNode, decl, subNodeMap, downstreamPortMap);
+
+      const MxPortElementVec& processNodeDownstreamPorts = downstreamPortMap[processNode];
+      _RedirectSubgraphOutputs(sourceSubGraph, subNodeMap, processNodeDownstreamPorts);
+
+      graph->removeNode(processNodeName);
+    }
+  }
+}
+// End flattening function
 
 mx::PortElementPtr _GetPortInterface(mx::PortElementPtr port)
 {
@@ -915,7 +1113,9 @@ namespace gtl
   {
     mx::DocumentPtr docCopy = document->copy();
 
-    // Import stdlib with patched nodes.
+    //
+    // 1. Import stdlib with patched nodes.
+    //
     mx::DocumentPtr stdlib = usdPreviewSurfacePresenceOverride ? m_stdlibUpsPresence : m_stdlib;
 #if MATERIALX_VERSION >= 13900
     docCopy->setDataLibrary(stdlib);
@@ -924,6 +1124,9 @@ namespace gtl
     docCopy->importLibrary(stdlib);
 #endif
 
+    //
+    // 2. Patch high-level nodes.
+    //
     _SanitizeFilePaths(docCopy);
 
     _PatchIncorrectNodeInputTypes(docCopy);
@@ -936,20 +1139,25 @@ namespace gtl
 
     _PatchNodeNames(docCopy);
 
-    // NOTE: this optimization is currently disabled due to a subtle bug with multi-output
-    //       nodes in MaterialX (presumably it's an edge case in the flattening logic).
-#if 0
-    // Flatten BXDFs & helper nodes so that we can patch individual standard nodes
+    //
+    // 3. Flatten BXDFs & helper nodes so that we can patch nested nodes
+    //
+    // This is needed for the next series of patching steps. For example, the user might use
+    // a `UsdPrimvarReader` node, which internally uses the `geompropvalue` node. Without
+    // flattening, we can't modify this nested node, such as it is needed for optimizing the
+    // access of texture coordinate values (see _PatchDefaultGeomprops).
     for (mx::NodeGraphPtr graph : docCopy->getNodeGraphs())
     {
       if (graph->getActiveSourceUri() == docCopy->getSourceUri())
       {
-        // We need to flatten the graph in order to apply the following patching steps since
-        // they operate on nodes that can be part of BXDFs and helper node implementations.
+        // Multi-output node flattening bug was fixed in MR 3152
+#if MATERIALX_VERSION <= 13906
+        _FlattenSubgraphs(graph);
+#else
         graph->flattenSubgraphs();
+#endif
       }
     }
-#endif
 
     _PatchSecondaryTexcoordIndices(docCopy);
 
