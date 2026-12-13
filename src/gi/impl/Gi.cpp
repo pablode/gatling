@@ -134,7 +134,7 @@ namespace gtl
     std::vector<GiImagePtr> images;
     std::vector<std::string> stringConstants;
     std::vector<rp::TextureInfo> textureInfos;
-    bool hasUdimTextures = false;
+    bool needsTextureLut = false;
   };
 
   struct GiMaterial
@@ -1638,7 +1638,7 @@ cleanup:
 
           if (resource.uvtileWidth > 0)
           {
-            gpuData.hasUdimTextures = true;
+            gpuData.needsTextureLut = true;
           }
 
           assert(imageIndex <= rp::TEXTURE_INFO_IMAGE_INDEX_MASK);
@@ -1677,7 +1677,7 @@ cleanup:
         const McMaterial* mcMat = material->mcMat;
 
         uint32_t texOffset = newMaterialGpuDatas[i].texOffsetAllocation.offset;
-        bool hasUdimTextures = newMaterialGpuDatas[i].hasUdimTextures;
+        bool needsTextureLut = newMaterialGpuDatas[i].needsTextureLut;
 
         // Closest hit
         {
@@ -1701,7 +1701,7 @@ cleanup:
             .maxSceneDataId = compInfo.genInfo.maxSceneDataId,
             .dfGlsl = compInfo.genInfo.glslSource,
             .textureIndexOffset = texOffset,
-            .hasUdimTextures = hasUdimTextures
+            .needsTextureLut = needsTextureLut
           };
 
           if (!s_shaderGen->generateClosestHitSpirv(hitParams, compInfo.closestHitInfo.spv))
@@ -1725,7 +1725,7 @@ cleanup:
             .maxSceneDataId = compInfo.genInfo.maxSceneDataId,
             .textureIndexOffset = texOffset,
             .isAnimated = mcMat->isAnimated,
-            .hasUdimTextures = hasUdimTextures
+            .needsTextureLut = needsTextureLut
           };
 
           hitParams.shadowTest = false;
