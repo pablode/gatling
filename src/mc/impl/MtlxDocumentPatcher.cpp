@@ -817,6 +817,44 @@ void _PatchFrameNodes(mx::DocumentPtr document)
   }
 }
 
+void _PatchAdskConverterNodes(mx::DocumentPtr document)
+{
+  for (auto treeIt = document->traverseTree(); treeIt != mx::TreeIterator::end(); ++treeIt)
+  {
+    mx::ElementPtr elem = treeIt.getElement();
+
+    mx::NodePtr node = elem->asA<mx::Node>();
+    if (!node || node->getCategory() != "adsk_converter")
+    {
+      continue;
+    }
+
+    mx::InputPtr input = node->getInput("in");
+    const mx::string& outputType = node->getType();
+
+    std::string newNodeDef;
+    if (input && !outputType.empty())
+    {
+      newNodeDef = GB_FMT("ND_convert_{}_{}", input->getType(), outputType);
+    }
+    else
+    {
+      constexpr std::string_view ADSK_NODEDEF_PREFIX = "ND_adsk_converter_";
+
+      const mx::string& nodeDef = node->getNodeDefString();
+      if (nodeDef.find(ADSK_NODEDEF_PREFIX) == 0)
+      {
+        newNodeDef = GB_FMT("ND_convert_{}", nodeDef.substr(ADSK_NODEDEF_PREFIX.length()));
+      }
+    }
+
+    node->setCategory("convert");
+    node->setNodeDefString(newNodeDef);
+
+    GB_DEBUG("replaced adsk converter node {}", node->getNamePath());
+  }
+}
+
 // We're guaranteed to use st/st0/UV0 as texture coordinates in our vertex data, so prefer
 // this to explicitly sampling a primvar for performance reasons.
 void _PatchDefaultGeomprops(mx::DocumentPtr document)
@@ -1131,6 +1169,8 @@ namespace gtl
     //
     // 2. Patch high-level nodes.
     //
+    _PatchAdskConverterNodes(docCopy);
+
     _SanitizeFilePaths(docCopy);
 
     _PatchIncorrectNodeInputTypes(docCopy);
