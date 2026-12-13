@@ -409,7 +409,8 @@ namespace gtl
       CGPU_RETURN_ERROR("failed to create system default device");
     }
 
-    if (!mtlDevice->supportsFamily(MTL::GPUFamilyApple9)) // needed for buffer-based AS builds
+    // Required for buffer-based AS builds and all image formats.
+    if (!mtlDevice->supportsFamily(MTL::GPUFamilyApple9))
     {
       mtlDevice->release();
       CGPU_RETURN_ERROR("GPU not supported (too old)");

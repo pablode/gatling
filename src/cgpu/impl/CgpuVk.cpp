@@ -93,6 +93,16 @@ namespace gtl
     VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME // required by VK_KHR_depth_stencil_resolve
   };
 
+  static constexpr CgpuImageFormat CGPU_REQUIRED_IMAGE_FORMATS[] = {
+    // all values from the enum
+    CgpuImageFormat::R8Unorm,
+    CgpuImageFormat::R8G8Unorm,
+    CgpuImageFormat::R8G8B8A8Unorm,
+    CgpuImageFormat::R16G16Sfloat,
+    CgpuImageFormat::R16G16B16A16Sfloat,
+    CgpuImageFormat::R32Sfloat
+  };
+
   /* Internal structures */
 
   struct CgpuIDeviceProperties
@@ -755,6 +765,20 @@ namespace gtl
   // Candidates should always be heap-allocated because of their self-referencing pNext pointers.
   using CgpuDeviceCandidatePtr = std::unique_ptr<CgpuDeviceCandidate>;
 
+  static bool cgpuIsImageFormatSupported(VkPhysicalDevice device, CgpuImageFormat format)
+  {
+    VkFormatProperties properties;
+    vkGetPhysicalDeviceFormatProperties(device, (VkFormat) format, &properties);
+
+    VkFormatFeatureFlags requiredFeatures = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+                                            VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
+                                            VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT |
+                                            VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
+                                            VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+
+    return (properties.optimalTilingFeatures & requiredFeatures) == requiredFeatures;
+  }
+
   static CgpuDeviceCandidatePtr cgpuQueryDeviceCandidate(VkPhysicalDevice device, bool debugUtilsEnabled)
   {
     CgpuDeviceCandidatePtr c = std::make_unique<CgpuDeviceCandidate>();
@@ -880,6 +904,14 @@ namespace gtl
     CGPU_REQUIRE_FEATURE(features2.features, shaderInt16);
     CGPU_REQUIRE_FEATURE(features2.features, shaderInt64);
 #undef CGPU_REQUIRE_FEATURE
+
+    for (CgpuImageFormat format : CGPU_REQUIRED_IMAGE_FORMATS)
+    {
+      if (!cgpuIsImageFormatSupported(c->device, format))
+      {
+        c->errorMessages.push_back(GB_FMT("unsupported image format {}", int(format)));
+      }
+    }
 
 #define CGPU_ENABLE_FEATURE(STRUCT, FIELD) \
       bool(c->featureChain.STRUCT.FIELD = tempFeatureChain.STRUCT.FIELD)
