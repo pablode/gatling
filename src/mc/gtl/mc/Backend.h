@@ -24,6 +24,7 @@
 #include <unordered_map>
 
 #include <gtl/gb/Enum.h>
+#include <gtl/imgio/Image.h>
 
 namespace gtl
 {
@@ -40,7 +41,10 @@ namespace gtl
     uint32_t depth;
     std::vector<uint8_t> data;
     std::string filePath;
+    ImgioColorSpace colorSpace = ImgioColorSpace::Default;
   };
+
+  using McTextureColorSpaceMap = std::unordered_map<std::string, ImgioColorSpace>;
 
   struct McGlslGenResult
   {

@@ -122,6 +122,30 @@ namespace
     return flags;
   }
 
+  ImgioColorSpace _ResolveColorSpace(ImgioColorSpace explicitColorSpace, ImgioColorSpace hint)
+  {
+    if (explicitColorSpace != ImgioColorSpace::Default)
+    {
+      return explicitColorSpace;
+    }
+    return hint;
+  }
+
+  void _LogTextureColorSpace(const char* path, ImgioColorSpace colorSpace)
+  {
+    const char* name;
+
+    switch (colorSpace)
+    {
+    case ImgioColorSpace::Linear: name = "linear"; break;
+    case ImgioColorSpace::Srgb: name = "srgb"; break;
+    case ImgioColorSpace::Other: name = "other"; break;
+    default: name = "default"; break;
+    }
+
+    GB_LOG("  {}: {}", name, path);
+  }
+
   enum class UvTileMode
   {
     None,
@@ -393,7 +417,7 @@ namespace gtl
 
     for (const auto& pathImagePair : m_fileCache)
     {
-      if (GiImagePtr image = pathImagePair.second.lock(); image)
+      if (GiImagePtr image = pathImagePair.second.image.lock(); image)
       {
         cgpuDestroyImage(m_ctx, *image);
       }
@@ -426,7 +450,7 @@ namespace gtl
 
     if (cacheResult != m_fileCache.end())
     {
-      GiImagePtr image = cacheResult->second.lock();
+      GiImagePtr image = cacheResult->second.image.lock();
 
       if (image)
       {
@@ -469,7 +493,10 @@ namespace gtl
       return nullptr;
     }
 
-    m_fileCache[filePath] = std::weak_ptr<CgpuImage>(image);
+    m_fileCache[filePath] = {
+      .image = std::weak_ptr<CgpuImage>(image),
+      .colorSpace = imageData.colorSpace
+    };
 
     return image;
   }
@@ -523,6 +550,7 @@ namespace gtl
     {
       std::string path;
       ImgioImage imageData;
+      ImgioColorSpace colorSpace = ImgioColorSpace::Default;
     };
 
     std::vector<ResourceLoadInfo> loadInfos(texCount);
@@ -543,7 +571,7 @@ namespace gtl
       loadRequests.push_back({ .path = path });
 
       auto cacheResult = m_fileCache.find(path);
-      if (cacheResult != m_fileCache.end() && cacheResult->second.lock())
+      if (cacheResult != m_fileCache.end() && cacheResult->second.image.lock())
       {
         GB_DEBUG("found image \"{}\" in cache", path);
         return index;
@@ -680,6 +708,7 @@ namespace gtl
 
       LoadRequest& request = loadRequests[i];
       requestImages[i] = createImage(request.path.c_str(), request.imageData, false);
+      request.colorSpace = request.imageData.colorSpace;
       request.imageData = {};
     }
 
@@ -694,7 +723,12 @@ namespace gtl
       auto cacheResult = m_fileCache.find(loadRequests[i].path);
       if (cacheResult != m_fileCache.end())
       {
-        requestImages[i] = cacheResult->second.lock();
+        requestImages[i] = cacheResult->second.image.lock();
+
+        if (requestImages[i])
+        {
+          loadRequests[i].colorSpace = cacheResult->second.colorSpace;
+        }
       }
     }
 
@@ -708,6 +742,7 @@ namespace gtl
     {
       const McTextureDescription& textureResource = textureDescriptions[i];
       GiTextureResource& resource = resources[i];
+      resource.colorSpace = textureResource.colorSpace;
 
       if (textureResource.filePath.empty())
       {
@@ -767,6 +802,22 @@ namespace gtl
         resource.uvtileWidth = info.uvtileWidth;
         resource.uvtileHeight = info.uvtileHeight;
 
+        for (int32_t requestIndex : info.imageRequests)
+        {
+          if (requestIndex < 0)
+          {
+            continue;
+          }
+
+          ImgioColorSpace hint = loadRequests[requestIndex].colorSpace;
+          resource.colorSpace = _ResolveColorSpace(textureResource.colorSpace, hint);
+
+          if (resource.colorSpace != ImgioColorSpace::Default)
+          {
+            break;
+          }
+        }
+
         resource.images.reserve(size_t(info.uvtileWidth) * info.uvtileHeight);
 
         for (int32_t requestIndex : info.imageRequests)
@@ -787,7 +838,9 @@ namespace gtl
 
       if (!info.imageRequests.empty())
       {
-        image = requestImages[info.imageRequests[0]];
+        int32_t requestIndex = info.imageRequests[0];
+        image = requestImages[requestIndex];
+        resource.colorSpace = _ResolveColorSpace(textureResource.colorSpace, loadRequests[requestIndex].colorSpace);
       }
 
       if (!image)
@@ -800,6 +853,19 @@ namespace gtl
     }
 
     m_stager.flush();
+
+    GB_LOG("texture color spaces");
+    for (size_t i = 0; i < texCount; i++)
+    {
+      const McTextureDescription& textureDescription = textureDescriptions[i];
+
+      if (textureDescription.filePath.empty())
+      {
+        continue; // 3d textures have no color space
+      }
+
+      _LogTextureColorSpace(textureDescription.filePath.c_str(), resources[i].colorSpace);
+    }
 
     return true;
   }

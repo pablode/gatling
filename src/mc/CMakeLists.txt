@@ -39,6 +39,8 @@ function(configure_target TARGET)
 
   target_link_libraries(
     ${TARGET}
+    PUBLIC
+      imgio
     PRIVATE
       gb
       MaterialXCore

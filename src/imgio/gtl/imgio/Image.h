@@ -24,6 +24,14 @@
 
 namespace gtl
 {
+  enum class ImgioColorSpace
+  {
+    Default,
+    Linear,
+    Srgb,
+    Other
+  };
+
   enum class ImgioFormat
   {
     Unsupported,
@@ -35,6 +43,7 @@ namespace gtl
   struct ImgioImage
   {
     ImgioFormat format = ImgioFormat::Rgba8Unorm;
+    ImgioColorSpace colorSpace = ImgioColorSpace::Default;
     uint32_t width;
     uint32_t height;
     size_t size;

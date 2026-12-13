@@ -25,6 +25,7 @@
 #include "Runtime.h"
 
 #include <filesystem>
+#include <utility>
 #include <assert.h>
 
 namespace
@@ -203,12 +204,18 @@ namespace gtl
     std::string subIdentifier;
     McOpacityClassification opacityClass;
     bool isAnimated;
-    if (!m_mtlxMdlCodeGen->translate(docStr, name, mdlSrc, subIdentifier, opacityClass, isAnimated, usdPreviewSurfacePresenceOverride))
+    McTextureColorSpaceMap textureColorSpaces;
+    if (!m_mtlxMdlCodeGen->translate(docStr, name, mdlSrc, subIdentifier, opacityClass, isAnimated, usdPreviewSurfacePresenceOverride, textureColorSpaces))
     {
       return nullptr;
     }
 
-    return createFromMdlStr(mdlSrc, subIdentifier, opacityClass, isAnimated);
+    McMaterial* material = createFromMdlStr(mdlSrc, subIdentifier, opacityClass, isAnimated);
+    if (material)
+    {
+      material->mdlMaterial->textureColorSpaces = std::move(textureColorSpaces);
+    }
+    return material;
   }
 
   McMaterial* McFrontend::createFromMtlxDoc(const MaterialX::DocumentPtr doc, const char* name, bool usdPreviewSurfacePresenceOverride)
@@ -217,12 +224,18 @@ namespace gtl
     std::string subIdentifier;
     McOpacityClassification opacityClass;
     bool isAnimated;
-    if (!m_mtlxMdlCodeGen->translate(doc, name, mdlSrc, subIdentifier, opacityClass, isAnimated, usdPreviewSurfacePresenceOverride))
+    McTextureColorSpaceMap textureColorSpaces;
+    if (!m_mtlxMdlCodeGen->translate(doc, name, mdlSrc, subIdentifier, opacityClass, isAnimated, usdPreviewSurfacePresenceOverride, textureColorSpaces))
     {
       return nullptr;
     }
 
-    return createFromMdlStr(mdlSrc, subIdentifier, opacityClass, isAnimated);
+    McMaterial* material = createFromMdlStr(mdlSrc, subIdentifier, opacityClass, isAnimated);
+    if (material)
+    {
+      material->mdlMaterial->textureColorSpaces = std::move(textureColorSpaces);
+    }
+    return material;
   }
 
   McMaterial* McFrontend::createFromMdlFile(const char* filePath, std::string_view subIdentifier, const McMaterialParameters& params)

@@ -26,6 +26,8 @@
 
 #include "Material.h"
 
+#include <gtl/mc/Backend.h>
+
 namespace gtl
 {
   class McMtlxDocumentPatcher;
@@ -36,8 +38,8 @@ namespace gtl
     explicit McMtlxMdlCodeGen(const MaterialX::DocumentPtr mtlxStdLib, const std::string& customNodesPath);
 
   public:
-    bool translate(const MaterialX::DocumentPtr mtlxDoc, const char* name, std::string& mdlSrc, std::string& subIdentifier, McOpacityClassification& opacityClass, bool& isAnimated, bool usdPreviewSurfacePresenceOverride);
-    bool translate(std::string_view mtlxStr, const char* name, std::string& mdlSrc, std::string& subIdentifier, McOpacityClassification& opacityClass, bool& isAnimated, bool usdPreviewSurfacePresenceOverride);
+    bool translate(const MaterialX::DocumentPtr mtlxDoc, const char* name, std::string& mdlSrc, std::string& subIdentifier, McOpacityClassification& opacityClass, bool& isAnimated, bool usdPreviewSurfacePresenceOverride, McTextureColorSpaceMap& textureColorSpaces);
+    bool translate(std::string_view mtlxStr, const char* name, std::string& mdlSrc, std::string& subIdentifier, McOpacityClassification& opacityClass, bool& isAnimated, bool usdPreviewSurfacePresenceOverride, McTextureColorSpaceMap& textureColorSpaces);
 
   private:
     MaterialX::ShaderGeneratorPtr m_shaderGen;

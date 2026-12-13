@@ -46,6 +46,94 @@ namespace
 {
   using namespace gtl;
 
+  ImgioColorSpace _TranslateMtlxColorSpace(const std::string& colorSpace)
+  {
+    if (colorSpace.starts_with("srgb"))
+    {
+      return ImgioColorSpace::Srgb;
+    }
+    if (colorSpace.starts_with("lin_") || colorSpace == "linear" || colorSpace == "raw" || colorSpace == "acescg")
+    {
+      return ImgioColorSpace::Linear;
+    }
+    return ImgioColorSpace::Other;
+  }
+
+  void _ExtractTextureColorSpaces(const mx::DocumentPtr& document, McTextureColorSpaceMap& textureColorSpaces)
+  {
+    for (auto treeIt = document->traverseTree(); treeIt != mx::TreeIterator::end(); ++treeIt)
+    {
+      mx::InputPtr input = treeIt.getElement()->asA<mx::Input>();
+      if (!input || input->getType() != mx::FILENAME_TYPE_STRING || !input->hasValue())
+      {
+        continue;
+      }
+
+      std::string colorSpace = input->getActiveColorSpace();
+      if (colorSpace.empty())
+      {
+        continue;
+      }
+
+      std::string path = input->getValueString();
+      if (path.empty())
+      {
+        continue;
+      }
+
+      textureColorSpaces[path] = _TranslateMtlxColorSpace(colorSpace);
+    }
+
+    // Consumer inputs may override the color space of the connected textures, e.g. when
+    // 'auto' has been resolved to sRGB for USD Preview Surface color inputs.
+    for (auto treeIt = document->traverseTree(); treeIt != mx::TreeIterator::end(); ++treeIt)
+    {
+      mx::InputPtr input = treeIt.getElement()->asA<mx::Input>();
+      if (!input || !input->hasColorSpace())
+      {
+        continue;
+      }
+
+      mx::OutputPtr output = input->getConnectedOutput();
+      if (!output)
+      {
+        continue;
+      }
+
+      ImgioColorSpace colorSpace = _TranslateMtlxColorSpace(input->getColorSpace());
+
+      for (mx::Edge edge : output->traverseGraph())
+      {
+        mx::ElementPtr upstreamElem = edge.getUpstreamElement();
+        mx::NodePtr textureNode = upstreamElem ? upstreamElem->asA<mx::Node>() : nullptr;
+        if (!textureNode)
+        {
+          continue;
+        }
+
+        const mx::string& category = textureNode->getCategory();
+        if (category != "UsdUVTexture" && category != "tiledimage" && category != "image")
+        {
+          continue;
+        }
+
+        mx::InputPtr fileInput = textureNode->getActiveInput("file");
+        if (!fileInput || !fileInput->hasValue() || fileInput->hasColorSpace())
+        {
+          continue;
+        }
+
+        std::string path = fileInput->getValueString();
+        if (path.empty())
+        {
+          continue;
+        }
+
+        textureColorSpaces[path] = colorSpace;
+      }
+    }
+  }
+
   bool _IsNodeInputModified(mx::NodePtr node, const char* inputName, mx::ValuePtr defaultValue)
   {
     if (node->getConnectedNode(inputName) != nullptr)
@@ -259,7 +347,7 @@ namespace gtl
     m_docPatcher = std::make_shared<McMtlxDocumentPatcher>(mtlxStdLib, customNodesPath);
   }
 
-  bool McMtlxMdlCodeGen::translate(std::string_view mtlxStr, const char* name, std::string& mdlSrc, std::string& subIdentifier, McOpacityClassification& opacityClass, bool& isAnimated, bool usdPreviewSurfacePresenceOverride)
+  bool McMtlxMdlCodeGen::translate(std::string_view mtlxStr, const char* name, std::string& mdlSrc, std::string& subIdentifier, McOpacityClassification& opacityClass, bool& isAnimated, bool usdPreviewSurfacePresenceOverride, McTextureColorSpaceMap& textureColorSpaces)
   {
     try
     {
@@ -271,7 +359,7 @@ namespace gtl
 #endif
       mx::readFromXmlString(doc, mtlxStr.data());
 
-      return translate(doc, name, mdlSrc, subIdentifier, opacityClass, isAnimated, usdPreviewSurfacePresenceOverride);
+      return translate(doc, name, mdlSrc, subIdentifier, opacityClass, isAnimated, usdPreviewSurfacePresenceOverride, textureColorSpaces);
     }
     catch (const std::exception& ex)
     {
@@ -280,7 +368,7 @@ namespace gtl
     }
   }
 
-  bool McMtlxMdlCodeGen::translate(const MaterialX::DocumentPtr mtlxDoc, const char* name, std::string& mdlSrc, std::string& subIdentifier, McOpacityClassification& opacityClass, bool& isAnimated, bool usdPreviewSurfacePresenceOverride)
+  bool McMtlxMdlCodeGen::translate(const MaterialX::DocumentPtr mtlxDoc, const char* name, std::string& mdlSrc, std::string& subIdentifier, McOpacityClassification& opacityClass, bool& isAnimated, bool usdPreviewSurfacePresenceOverride, McTextureColorSpaceMap& textureColorSpaces)
   {
     // Don't cache the context because it is thread-local.
     mx::GenContext context(m_shaderGen);
@@ -293,6 +381,9 @@ namespace gtl
     try
     {
       mx::DocumentPtr patchedDoc = m_docPatcher->patch(mtlxDoc, usdPreviewSurfacePresenceOverride);
+
+      textureColorSpaces.clear();
+      _ExtractTextureColorSpaces(patchedDoc, textureColorSpaces);
 
       if (getenv("GTL_DUMP_MTLX"))
       {

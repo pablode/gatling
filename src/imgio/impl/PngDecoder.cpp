@@ -22,8 +22,39 @@
 #include <stdlib.h>
 #include <spng.h>
 
+#include <algorithm>
+#include <cctype>
+#include <string>
+
 namespace gtl
 {
+  static ImgioColorSpace _ReadColorSpace(spng_ctx* ctx)
+  {
+    uint8_t renderingIntent;
+    if (spng_get_srgb(ctx, &renderingIntent) == SPNG_OK)
+    {
+      return ImgioColorSpace::Srgb;
+    }
+
+    spng_iccp iccp;
+    if (spng_get_iccp(ctx, &iccp) == SPNG_OK)
+    {
+      std::string profileName = iccp.profile_name;
+      std::transform(profileName.begin(), profileName.end(), profileName.begin(),
+                     [](unsigned char c) { return (char) std::tolower(c); });
+
+      return profileName.find("srgb") != std::string::npos ? ImgioColorSpace::Srgb : ImgioColorSpace::Other;
+    }
+
+    double gamma;
+    if (spng_get_gama(ctx, &gamma) == SPNG_OK && gamma == 1.0)
+    {
+      return ImgioColorSpace::Linear;
+    }
+
+    return ImgioColorSpace::Default;
+  }
+
   static void _FlipImage(ImgioImage* img)
   {
     for (uint32_t i = 0; i < img->height / 2; i++)
@@ -73,6 +104,7 @@ namespace gtl
     img->width = ihdr.width;
     img->height = ihdr.height;
     img->format = ImgioFormat::Rgba8Unorm;
+    img->colorSpace = _ReadColorSpace(ctx);
 
     spng_ctx_free(ctx);
 

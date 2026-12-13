@@ -41,6 +41,7 @@ namespace gtl
     int32_t uvtileMinV = 0;
     uint32_t uvtileWidth = 0; // 0 if this is not a uv-tile resource
     uint32_t uvtileHeight = 0;
+    ImgioColorSpace colorSpace = ImgioColorSpace::Default;
   };
 
   class GiTextureManager
@@ -64,6 +65,13 @@ namespace gtl
                                  std::vector<GiTextureResource>& resources);
 
   private:
+    struct CachedImage
+    {
+      std::weak_ptr<CgpuImage> image;
+      ImgioColorSpace colorSpace = ImgioColorSpace::Default;
+    };
+
+  private:
     GiImagePtr makeImagePtr(bool destroyImmediately = false);
 
     GiImagePtr getFallbackImage();
@@ -78,7 +86,7 @@ namespace gtl
     GgpuDeleteQueue& m_deleteQueue;
     GbThreadPool& m_threadPool;
     GiImagePtr m_fallbackImage;
-    std::unordered_map<std::string, std::weak_ptr<CgpuImage>> m_fileCache;
+    std::unordered_map<std::string, CachedImage> m_fileCache;
     std::unordered_map<uint64_t, std::weak_ptr<CgpuImage>> m_binaryCache;
     bool m_greyscaleChannelToRgb = true;
   };

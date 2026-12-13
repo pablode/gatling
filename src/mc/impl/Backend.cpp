@@ -34,6 +34,20 @@
 
 namespace fs = std::filesystem;
 
+namespace
+{
+  gtl::ImgioColorSpace _TranslateTextureGamma(mi::neuraylib::ITarget_code::Gamma_mode gamma)
+  {
+    switch (gamma)
+    {
+    case mi::neuraylib::ITarget_code::GM_GAMMA_LINEAR: return gtl::ImgioColorSpace::Linear;
+    case mi::neuraylib::ITarget_code::GM_GAMMA_SRGB: return gtl::ImgioColorSpace::Srgb;
+    case mi::neuraylib::ITarget_code::GM_GAMMA_UNKNOWN: return gtl::ImgioColorSpace::Other;
+    default: return gtl::ImgioColorSpace::Default;
+    }
+  }
+}
+
 namespace gtl
 {
   const static char* MDL_OPTION_ERROR = "error setting option";
@@ -70,6 +84,7 @@ namespace gtl
                              std::string& glslSrc,
                              std::vector<McTextureDescription>& textureDescriptions,
                              std::vector<std::string>& stringConstants,
+                             const McTextureColorSpaceMap& textureColorSpaces,
                              bool needsAuxOutput)
     {
       // Backends are not thread-safe, so create one per generation. Creation is not expensive.
@@ -88,7 +103,7 @@ namespace gtl
       GB_EXPECT(!backend->set_option("num_texture_results", "1"), MDL_OPTION_ERROR);
 
       return _generateGlslWithDfs(*backend, compiledMaterial, genFunctions, glslSrc,
-                                  textureDescriptions, stringConstants);
+                                  textureDescriptions, stringConstants, textureColorSpaces);
     }
 
   private:
@@ -97,7 +112,8 @@ namespace gtl
                               std::vector<mi::neuraylib::Target_function_description>& genFunctions,
                               std::string& glslSrc,
                               std::vector<McTextureDescription>& textureDescriptions,
-                              std::vector<std::string>& stringConstants)
+                              std::vector<std::string>& stringConstants,
+                              const McTextureColorSpaceMap& textureColorSpaces)
     {
       // Create a separate execution context for each thread.
       mi::base::Handle<mi::neuraylib::IMdl_execution_context> context(m_factory->create_execution_context());
@@ -134,7 +150,7 @@ namespace gtl
 
       assert(targetCode->get_ro_data_segment_count() == 0);
 
-      extractTextureInfos(targetCode, textureDescriptions);
+      extractTextureInfos(targetCode, textureDescriptions, textureColorSpaces);
       extractStringConstants(targetCode, stringConstants);
       glslSrc = targetCode->get_code();
 
@@ -160,7 +176,8 @@ namespace gtl
     }
 
     void extractTextureInfos(mi::base::Handle<const mi::neuraylib::ITarget_code> targetCode,
-                             std::vector<McTextureDescription>& textureDescriptions)
+                             std::vector<McTextureDescription>& textureDescriptions,
+                             const McTextureColorSpaceMap& textureColorSpaces)
     {
 #if MI_NEURAYLIB_API_VERSION < 51
       size_t texCount = targetCode->get_body_texture_count();
@@ -188,8 +205,11 @@ namespace gtl
           .height = 1,
           .depth = 1,
           .data = std::vector<uint8_t>(4, 0),
-          .filePath = ""
+          .filePath = "",
+          .colorSpace = ImgioColorSpace::Default
         };
+
+        textureResource.colorSpace = _TranslateTextureGamma(targetCode->get_texture_gamma(i));
 
         // Resources that are only referenced by material arguments are not needed; keep a
         // placeholder nevertheless so that texture indices in the generated code stay valid.
@@ -209,6 +229,25 @@ namespace gtl
             break;
           }
           textureResource.filePath = filePath;
+
+          const char* url = targetCode->get_texture_url(i);
+          auto colorSpaceIt = textureColorSpaces.end();
+          if (url)
+          {
+            colorSpaceIt = textureColorSpaces.find(url);
+            if (colorSpaceIt == textureColorSpaces.end())
+            {
+              colorSpaceIt = textureColorSpaces.find(fs::path(url).relative_path().generic_string());
+            }
+          }
+          if (colorSpaceIt == textureColorSpaces.end())
+          {
+            colorSpaceIt = textureColorSpaces.find(filePath);
+          }
+          if (colorSpaceIt != textureColorSpaces.end())
+          {
+            textureResource.colorSpace = colorSpaceIt->second;
+          }
           break;
         }
         case mi::neuraylib::ITarget_code::Texture_shape_bsdf_data: {
@@ -330,6 +369,7 @@ namespace gtl
     }
 
     return m_impl->generateGlslWithDfs(material.compiledMaterial, fDescs, result.source,
-                                       result.textureDescriptions, result.stringConstants, needsAuxOutput);
+                                       result.textureDescriptions, result.stringConstants,
+                                       material.textureColorSpaces, needsAuxOutput);
   }
 }

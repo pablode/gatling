@@ -72,6 +72,16 @@ void _LoadImageHdr(const char* fileName, const std::vector<half>& ref,
   CHECK_EQ(img.data, refBytes);
 }
 
+ImgioColorSpace _LoadImageColorSpace(const char* fileName)
+{
+  ImgioImage img;
+  std::vector<uint8_t> fileData;
+
+  REQUIRE(_ReadFile(fs::path(IMGIO_TESTENV_DIR) / fileName, fileData));
+  REQUIRE_EQ(ImgioLoadImage(&fileData[0], fileData.size(), &img), ImgioError::None);
+  return img.colorSpace;
+}
+
 static const std::vector<uint8_t> REF_4C = {255,   0,   0, 255,  // red
                                               0,   0, 255, 255,  // blue
                                             255, 255, 255, 255,  // white
@@ -113,6 +123,18 @@ TEST_CASE("Load.Jpg")
 TEST_CASE("Load.Tga")
 {
   _LoadImage("4c.tga", REF_4C);
+}
+
+TEST_CASE("Load.ColorSpace")
+{
+  CHECK_EQ(_LoadImageColorSpace("4c.png"), ImgioColorSpace::Default);
+  CHECK_EQ(_LoadImageColorSpace("srgb.png"), ImgioColorSpace::Srgb);
+  CHECK_EQ(_LoadImageColorSpace("gamma_linear.png"), ImgioColorSpace::Linear);
+  CHECK_EQ(_LoadImageColorSpace("4c.tiff"), ImgioColorSpace::Default);
+  CHECK_EQ(_LoadImageColorSpace("4c.exr"), ImgioColorSpace::Linear);
+  CHECK_EQ(_LoadImageColorSpace("4c.hdr"), ImgioColorSpace::Linear);
+  CHECK_EQ(_LoadImageColorSpace("4c.jpg"), ImgioColorSpace::Default);
+  CHECK_EQ(_LoadImageColorSpace("4c.tga"), ImgioColorSpace::Default);
 }
 
 // Channels are assigned to RGBA slots in canonical channel order (layer, well-known suffix
