@@ -47,6 +47,8 @@ namespace gtl
   class GiTextureManager
   {
   public:
+    static void initialize();
+
     GiTextureManager(CgpuContext* ctx, GiAssetReader& assetReader, gtl::GgpuStager& stager,
                      GgpuDeleteQueue& deleteQueue, GbThreadPool& threadPool);
 
@@ -65,6 +67,15 @@ namespace gtl
                                  std::vector<GiTextureResource>& resources);
 
   private:
+    struct ImageUploadInfo
+    {
+      CgpuImageFormat format = CgpuImageFormat::Undefined;
+      uint32_t width = 0;
+      uint32_t height = 0;
+      size_t size = 0;
+      std::vector<uint8_t> compressedData;
+    };
+
     struct CachedImage
     {
       std::weak_ptr<CgpuImage> image;
@@ -76,8 +87,10 @@ namespace gtl
 
     GiImagePtr getFallbackImage();
 
+    ImageUploadInfo prepareImageUpload(const ImgioImage& imageData, bool isSrgb);
+
     GiImagePtr createImage(const char* filePath, const ImgioImage& imageData,
-                           bool destroyImmediately);
+                           const ImageUploadInfo& uploadInfo, bool destroyImmediately);
 
   private:
     CgpuContext* m_ctx;

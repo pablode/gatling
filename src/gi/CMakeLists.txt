@@ -62,6 +62,7 @@ function(configure_target TARGET)
       efsw-static
       OffsetAllocator
       xxHash
+      bc7enc_rdo
   )
 endfunction()
 

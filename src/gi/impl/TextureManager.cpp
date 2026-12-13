@@ -26,10 +26,12 @@
 #include <gtl/imgio/Imgio.h>
 
 #include <xxhash.h>
+#include <bc7enc.h>
 
 #include <assert.h>
 #include <string.h>
 #include <inttypes.h>
+#include <algorithm>
 #include <charconv>
 #include <cstdlib>
 #include <condition_variable>
@@ -45,6 +47,64 @@ namespace
   using namespace gtl;
 
   constexpr static const float BYTES_TO_MIB = 1.0f / (1024.0f * 1024.0f);
+  constexpr static const uint32_t BC7_BLOCK_SIZE = 4;
+  constexpr static const uint32_t BC7_BLOCK_BYTES = 16;
+
+  float _ToMib(uint64_t byteCount)
+  {
+    return float(byteCount) * BYTES_TO_MIB;
+  }
+
+  const char* _ImageFormatName(CgpuImageFormat format)
+  {
+    switch (format)
+    {
+    case CgpuImageFormat::R8Unorm: return "R8Unorm";
+    case CgpuImageFormat::R8G8Unorm: return "R8G8Unorm";
+    case CgpuImageFormat::R8G8B8A8Unorm: return "R8G8B8A8Unorm";
+    case CgpuImageFormat::R16G16Sfloat: return "R16G16Sfloat";
+    case CgpuImageFormat::R16G16B16A16Sfloat: return "R16G16B16A16Sfloat";
+    case CgpuImageFormat::R32Sfloat: return "R32Sfloat";
+    case CgpuImageFormat::Bc7Unorm: return "BC7_UNORM";
+    case CgpuImageFormat::Bc7UnormSrgb: return "BC7_UNORM_SRGB";
+    default: return "Undefined";
+    }
+  }
+
+  std::vector<uint8_t> _CompressImageToBc7(const ImgioImage& image, uint32_t paddedWidth, uint32_t paddedHeight)
+  {
+    uint32_t blockCountX = paddedWidth / BC7_BLOCK_SIZE;
+    uint32_t blockCountY = paddedHeight / BC7_BLOCK_SIZE;
+    std::vector<uint8_t> compressedData(size_t(blockCountX) * blockCountY * BC7_BLOCK_BYTES);
+
+    bc7enc_compress_block_params params;
+    bc7enc_compress_block_params_init(&params);
+
+    uint8_t blockPixels[BC7_BLOCK_SIZE * BC7_BLOCK_SIZE * 4];
+
+    for (uint32_t blockY = 0; blockY < blockCountY; blockY++)
+    {
+      for (uint32_t blockX = 0; blockX < blockCountX; blockX++)
+      {
+        for (uint32_t y = 0; y < BC7_BLOCK_SIZE; y++)
+        {
+          uint32_t srcY = std::min(blockY * BC7_BLOCK_SIZE + y, image.height - 1);
+
+          for (uint32_t x = 0; x < BC7_BLOCK_SIZE; x++)
+          {
+            uint32_t srcX = std::min(blockX * BC7_BLOCK_SIZE + x, image.width - 1);
+            const uint8_t* srcPixel = &image.data[(size_t(srcY) * image.width + srcX) * 4];
+            memcpy(&blockPixels[(y * BC7_BLOCK_SIZE + x) * 4], srcPixel, 4);
+          }
+        }
+
+        uint8_t* dstBlock = &compressedData[(size_t(blockY) * blockCountX + blockX) * BC7_BLOCK_BYTES];
+        bc7enc_compress_block(dstBlock, blockPixels, &params);
+      }
+    }
+
+    return compressedData;
+  }
 
   CgpuImageFormat _TranslateImageFormat(ImgioFormat format)
   {
@@ -378,6 +438,42 @@ namespace
 
 namespace gtl
 {
+  void GiTextureManager::initialize()
+  {
+    bc7enc_compress_block_init();
+  }
+
+  GiTextureManager::ImageUploadInfo GiTextureManager::prepareImageUpload(const ImgioImage& imageData, bool isSrgb)
+  {
+    ImageUploadInfo uploadInfo;
+    uploadInfo.format = _TranslateImageFormat(imageData.format);
+    uploadInfo.width = imageData.width;
+    uploadInfo.height = imageData.height;
+    uploadInfo.size = imageData.size;
+
+    if (imageData.format != ImgioFormat::Rgba8Unorm || !isSrgb)
+    {
+      return uploadInfo;
+    }
+
+    uint32_t paddedWidth = (imageData.width + BC7_BLOCK_SIZE - 1) / BC7_BLOCK_SIZE * BC7_BLOCK_SIZE;
+    uint32_t paddedHeight = (imageData.height + BC7_BLOCK_SIZE - 1) / BC7_BLOCK_SIZE * BC7_BLOCK_SIZE;
+    size_t compressedSize = size_t(paddedWidth / BC7_BLOCK_SIZE) * (paddedHeight / BC7_BLOCK_SIZE) * BC7_BLOCK_BYTES;
+
+    if (compressedSize >= imageData.size)
+    {
+      return uploadInfo;
+    }
+
+    uploadInfo.compressedData = _CompressImageToBc7(imageData, paddedWidth, paddedHeight);
+    uploadInfo.format = CgpuImageFormat::Bc7Unorm;
+    uploadInfo.width = paddedWidth;
+    uploadInfo.height = paddedHeight;
+    uploadInfo.size = uploadInfo.compressedData.size();
+
+    return uploadInfo;
+  }
+
   GiTextureManager::GiTextureManager(CgpuContext* ctx, GiAssetReader& assetReader, GgpuStager& stager,
                                      GgpuDeleteQueue& deleteQueue, GbThreadPool& threadPool)
     : m_ctx(ctx)
@@ -469,28 +565,38 @@ namespace gtl
 
     GB_LOG("read image \"{}\" ({:.2f} MiB)", filePath, imageData.size * BYTES_TO_MIB);
 
-    return createImage(filePath, imageData, destroyImmediately);
+    bool isSrgb = (imageData.colorSpace == ImgioColorSpace::Srgb);
+    ImageUploadInfo uploadInfo = prepareImageUpload(imageData, isSrgb);
+
+    return createImage(filePath, imageData, uploadInfo, destroyImmediately);
   }
 
   GiImagePtr GiTextureManager::createImage(const char* filePath, const ImgioImage& imageData,
-                                           bool destroyImmediately)
+                                           const ImageUploadInfo& uploadInfo, bool destroyImmediately)
   {
+    const uint8_t* imageBytes = uploadInfo.compressedData.empty() ? imageData.data.data() : uploadInfo.compressedData.data();
+
     CgpuImageCreateInfo createInfo = {
-      .width = imageData.width,
-      .height = imageData.height,
-      .format = _TranslateImageFormat(imageData.format),
+      .width = uploadInfo.width,
+      .height = uploadInfo.height,
+      .format = uploadInfo.format,
       .debugName = filePath
     };
 
     GiImagePtr image = makeImagePtr(destroyImmediately);
 
     bool creationSuccessful = cgpuCreateImage(m_ctx, createInfo, image.get()) &&
-                              m_stager.stageToImage(imageData.data.data(), imageData.size, *image, imageData.width, imageData.height, 1, cgpuGetImageFormatBpp(createInfo.format));
+                              m_stager.stageToImage(imageBytes, uploadInfo.size, *image, uploadInfo.width, uploadInfo.height, 1, cgpuGetImageFormatBpp(createInfo.format), cgpuGetImageFormatBlockSize(createInfo.format));
 
     if (!creationSuccessful)
     {
       GB_ERROR("failed to upload image {}", filePath);
       return nullptr;
+    }
+
+    if (uploadInfo.format == CgpuImageFormat::Bc7Unorm || uploadInfo.format == CgpuImageFormat::Bc7UnormSrgb)
+    {
+      GB_DEBUG("compressed image \"{}\" ({:.2f} MiB -> {:.2f} MiB)", filePath, _ToMib(imageData.size), _ToMib(uploadInfo.size));
     }
 
     m_fileCache[filePath] = {
@@ -550,7 +656,9 @@ namespace gtl
     {
       std::string path;
       ImgioImage imageData;
+      ImageUploadInfo uploadInfo;
       ImgioColorSpace colorSpace = ImgioColorSpace::Default;
+      bool requestedSrgb = false;
     };
 
     std::vector<ResourceLoadInfo> loadInfos(texCount);
@@ -559,16 +667,17 @@ namespace gtl
     std::vector<uint32_t> loadIndices;
     std::unordered_set<std::string> scheduledPaths;
 
-    auto requestImage = [&](const std::string& path) -> int32_t {
+    auto requestImage = [&](const std::string& path, bool requestedSrgb) -> int32_t {
       auto it = pathToRequest.find(path);
       if (it != pathToRequest.end())
       {
+        loadRequests[it->second].requestedSrgb |= requestedSrgb;
         return it->second;
       }
 
       int32_t index = (int32_t) loadRequests.size();
       pathToRequest.emplace(path, index);
-      loadRequests.push_back({ .path = path });
+      loadRequests.push_back({ .path = path, .requestedSrgb = requestedSrgb });
 
       auto cacheResult = m_fileCache.find(path);
       if (cacheResult != m_fileCache.end() && cacheResult->second.image.lock())
@@ -588,6 +697,7 @@ namespace gtl
     for (size_t i = 0; i < texCount; i++)
     {
       const McTextureDescription& textureDescription = textureDescriptions[i];
+      bool requestedSrgb = textureDescription.colorSpace == ImgioColorSpace::Srgb;
 
       if (textureDescription.filePath.empty())
       {
@@ -597,7 +707,7 @@ namespace gtl
       UvTileMask mask = _SplitUvTileMask(textureDescription.filePath);
       if (mask.mode == UvTileMode::None)
       {
-        loadInfos[i].imageRequests.push_back(requestImage(textureDescription.filePath));
+        loadInfos[i].imageRequests.push_back(requestImage(textureDescription.filePath, requestedSrgb));
         continue;
       }
 
@@ -642,7 +752,7 @@ namespace gtl
       {
         uint32_t x = uint32_t(tile.u - minU);
         uint32_t y = uint32_t(tile.v - minV);
-        info.imageRequests[size_t(y) * info.uvtileWidth + x] = requestImage(tile.path);
+        info.imageRequests[size_t(y) * info.uvtileWidth + x] = requestImage(tile.path, requestedSrgb);
       }
     }
 
@@ -666,6 +776,9 @@ namespace gtl
         if (success)
         {
           GB_LOG("read image \"{}\" ({:.2f} MiB)", request.path, request.imageData.size * BYTES_TO_MIB);
+
+          bool isSrgb = request.requestedSrgb || request.imageData.colorSpace == ImgioColorSpace::Srgb;
+          request.uploadInfo = prepareImageUpload(request.imageData, isSrgb);
         }
         else
         {
@@ -707,9 +820,10 @@ namespace gtl
       readyCv.notify_all(); // wake workers waiting for a free ready slot.
 
       LoadRequest& request = loadRequests[i];
-      requestImages[i] = createImage(request.path.c_str(), request.imageData, false);
+      requestImages[i] = createImage(request.path.c_str(), request.imageData, request.uploadInfo, false);
       request.colorSpace = request.imageData.colorSpace;
       request.imageData = {};
+      request.uploadInfo = {};
     }
 
     // Resolve images that were already in the cache.

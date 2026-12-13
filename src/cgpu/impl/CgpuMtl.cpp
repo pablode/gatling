@@ -370,6 +370,10 @@ namespace gtl
       return MTL::PixelFormatRGBA16Float;
     case CgpuImageFormat::R32Sfloat:
       return MTL::PixelFormatR32Float;
+    case CgpuImageFormat::Bc7Unorm:
+      return MTL::PixelFormatBC7_RGBAUnorm;
+    case CgpuImageFormat::Bc7UnormSrgb:
+      return MTL::PixelFormatBC7_RGBAUnorm_sRGB;
     default:
       GB_FATAL("unhandled image format");
     }
@@ -2196,8 +2200,11 @@ namespace gtl
     CGPU_RESOLVE_IMAGE(ctx, image, iimage);
 
     uint32_t bytesPerPixel = cgpuGetImageFormatBpp(iimage->format);
-    uint32_t srcBytesPerRow = iimage->width * bytesPerPixel;
-    uint32_t srcBytesPerImage = (iimage->depth == 1) ? 0 : (iimage->height * srcBytesPerRow);
+    uint32_t blockSize = cgpuGetImageFormatBlockSize(iimage->format);
+    uint32_t blockCountX = (iimage->width + blockSize - 1) / blockSize;
+    uint32_t blockCountY = (iimage->height + blockSize - 1) / blockSize;
+    uint32_t srcBytesPerRow = blockCountX * bytesPerPixel;
+    uint32_t srcBytesPerImage = (iimage->depth == 1) ? 0 : (blockCountY * srcBytesPerRow);
     MTL::Size srcSize(desc->texelExtentX, desc->texelExtentY, desc->texelExtentZ);
     uint32_t dstSlice = 0;
     uint32_t dstMipmapLevel = 0;
@@ -2234,14 +2241,17 @@ namespace gtl
     CGPU_RESOLVE_BUFFER(ctx, buffer, ibuffer);
 
     uint32_t bytesPerPixel = cgpuGetImageFormatBpp(iimage->format);
+    uint32_t blockSize = cgpuGetImageFormatBlockSize(iimage->format);
+    uint32_t blockCountX = (iimage->width + blockSize - 1) / blockSize;
+    uint32_t blockCountY = (iimage->height + blockSize - 1) / blockSize;
 
     MTL::Size srcSize(desc->texelExtentX, desc->texelExtentY, desc->texelExtentZ);
     uint32_t srcSlice = 0;
     uint32_t srcMipmapLevel = 0;
     MTL::Origin srcOrigin(desc->texelOffsetX, desc->texelOffsetY, desc->texelOffsetZ);
 
-    uint32_t dstBytesPerRow = iimage->width * bytesPerPixel;
-    uint32_t dstBytesPerImage = (iimage->depth == 1) ? 0 : (iimage->height * dstBytesPerRow);
+    uint32_t dstBytesPerRow = blockCountX * bytesPerPixel;
+    uint32_t dstBytesPerImage = (iimage->depth == 1) ? 0 : (blockCountY * dstBytesPerRow);
 
     MTL4::ComputeCommandEncoder* encoder = icommandBuffer->commandBuffer->computeCommandEncoder();
 

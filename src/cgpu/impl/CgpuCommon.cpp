@@ -35,8 +35,23 @@ namespace gtl
       return 4;
     case CgpuImageFormat::R16G16B16A16Sfloat:
       return 8;
+    case CgpuImageFormat::Bc7Unorm:
+    case CgpuImageFormat::Bc7UnormSrgb:
+      return 16;
     default:
       GB_FATAL("unhandled image format");
+    }
+  }
+
+  uint32_t cgpuGetImageFormatBlockSize(CgpuImageFormat format)
+  {
+    switch (format)
+    {
+    case CgpuImageFormat::Bc7Unorm:
+    case CgpuImageFormat::Bc7UnormSrgb:
+      return 4;
+    default:
+      return 1;
     }
   }
 }

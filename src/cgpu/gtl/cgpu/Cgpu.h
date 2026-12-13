@@ -72,7 +72,9 @@ namespace gtl
     R8G8B8A8Unorm = 37,
     R16G16Sfloat = 83,
     R16G16B16A16Sfloat = 97,
-    R32Sfloat = 100
+    R32Sfloat = 100,
+    Bc7Unorm = 145,
+    Bc7UnormSrgb = 146
   };
 
   enum class CgpuMemoryAccess
@@ -397,6 +399,10 @@ namespace gtl
   );
 
   uint32_t cgpuGetImageFormatBpp(
+    CgpuImageFormat format
+  );
+
+  uint32_t cgpuGetImageFormatBlockSize(
     CgpuImageFormat format
   );
 

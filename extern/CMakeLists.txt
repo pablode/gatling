@@ -155,6 +155,12 @@ set(BUILD_LITE ON)
 add_subdirectory(c-blosc2)
 
 #
+# bc7enc_rdo
+#
+add_library(bc7enc_rdo STATIC bc7enc_rdo/bc7enc.cpp)
+target_include_directories(bc7enc_rdo PUBLIC bc7enc_rdo)
+
+#
 # OffsetAllocator
 #
 add_library(OffsetAllocator STATIC OffsetAllocator/offsetAllocator.cpp)
