@@ -37,6 +37,30 @@ float apply_wrap_and_crop(float coord, int wrap, vec2 crop, int res)
     return coord * (crop.y - crop.x) + crop.x;
 }
 
+vec4 apply_channel_fallbacks(vec4 texel, TextureInfo info)
+{
+    if (info.channelCount < 4u)
+    {
+        texel.a = info.fallbackValues.a;
+
+        if (info.channelCount < 3u)
+        {
+            texel.b = info.fallbackValues.b;
+        }
+
+        if (info.channelCount < 2u)
+        {
+            texel.g = info.fallbackValues.g;
+        }
+
+        if (info.channelCount < 1u)
+        {
+            texel.r = info.fallbackValues.r;
+        }
+    }
+    return texel;
+}
+
 bool tex_texture_isvalid(int tex)
 {
     return tex != 0;
@@ -182,11 +206,14 @@ vec4 tex_lookup_float4_2d(int tex, vec2 coord, int wrap_u, int wrap_v, vec2 crop
         return vec4(0, 0, 0, 0);
     }
 
+#if defined(NEEDS_TEXTURE_LUT)
+    TextureInfo info = textureInfos[TEXTURE_INDEX_OFFSET + tex - 1];
+#endif
+
     bool isUvTile = false;
     int image_idx;
 
 #if defined(NEEDS_TEXTURE_LUT)
-    TextureInfo info = textureInfos[TEXTURE_INDEX_OFFSET + tex - 1];
     isUvTile = (info.uvtileWidthAndHeight & TEXTURE_INFO_UVTILE_SIZE_MASK) != 0;
 
     if (isUvTile)
@@ -221,7 +248,11 @@ vec4 tex_lookup_float4_2d(int tex, vec2 coord, int wrap_u, int wrap_v, vec2 crop
     }
 
     ASSERT(array_idx <= ubo.maxTextureIndex, "Error: invalid texture index");
-    return texture(sampler2D(textures_2d[nonuniformEXT(array_idx)], tex_sampler), coord);
+    vec4 texel = texture(sampler2D(textures_2d[nonuniformEXT(array_idx)], tex_sampler), coord);
+#if defined(NEEDS_TEXTURE_LUT)
+    texel = apply_channel_fallbacks(texel, info);
+#endif
+    return texel;
 }
 
 vec3 tex_lookup_float3_2d(int tex, vec2 coord, int wrap_u, int wrap_v, vec2 crop_u, vec2 crop_v, float frame)
@@ -251,9 +282,13 @@ vec4 tex_texel_float4_2d(int tex, ivec2 coord, ivec2 uv_tile, float frame)
         return vec4(0, 0, 0, 0);
     }
 
+#if defined(NEEDS_TEXTURE_LUT)
+    TextureInfo info = textureInfos[TEXTURE_INDEX_OFFSET + tex - 1];
+#endif
+
     int image_idx;
 #if defined(NEEDS_TEXTURE_LUT)
-    image_idx = tex_get_uvtile_image_index(textureInfos[TEXTURE_INDEX_OFFSET + tex - 1], uv_tile);
+    image_idx = tex_get_uvtile_image_index(info, uv_tile);
 #else
     image_idx = tex_get_image_index(tex);
 #endif
@@ -272,7 +307,11 @@ vec4 tex_texel_float4_2d(int tex, ivec2 coord, ivec2 uv_tile, float frame)
     }
 
     ASSERT(array_idx <= ubo.maxTextureIndex, "Error: invalid texture index");
-    return texelFetch(sampler2D(textures_2d[nonuniformEXT(array_idx)], tex_sampler), coord, mipmap_level);
+    vec4 texel = texelFetch(sampler2D(textures_2d[nonuniformEXT(array_idx)], tex_sampler), coord, mipmap_level);
+#if defined(NEEDS_TEXTURE_LUT)
+    texel = apply_channel_fallbacks(texel, info);
+#endif
+    return texel;
 }
 
 vec3 tex_texel_float3_2d(int tex, ivec2 coord, ivec2 uv_tile, float frame)

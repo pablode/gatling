@@ -1636,7 +1636,7 @@ cleanup:
           rp::TextureInfo& texInfo = gpuData.textureInfos[r];
           uint32_t imageIndex = gpuData.texOffsetAllocation.offset + imageOffset;
 
-          if (resource.uvtileWidth > 0)
+          if (resource.uvtileWidth > 0 || resource.channelCount < 4)
           {
             gpuData.needsTextureLut = true;
           }
@@ -1654,6 +1654,18 @@ cleanup:
 
           texInfo.uvtileWidthAndHeight =
             resource.uvtileWidth | (resource.uvtileHeight << rp::TEXTURE_INFO_UVTILE_HEIGHT_SHIFT);
+
+          texInfo.channelCount = resource.channelCount;
+          texInfo.padding0 = 0;
+
+          if (const auto* uintFallbacks = std::get_if<std::array<uint32_t, 4>>(&resource.fallbacks))
+          {
+            texInfo.fallbackValues = glm::vec4((*uintFallbacks)[0], (*uintFallbacks)[1], (*uintFallbacks)[2], (*uintFallbacks)[3]) / 255.0f;
+          }
+          else if (const auto* floatFallbacks = std::get_if<std::array<float, 4>>(&resource.fallbacks))
+          {
+            texInfo.fallbackValues = glm::vec4((*floatFallbacks)[0], (*floatFallbacks)[1], (*floatFallbacks)[2], (*floatFallbacks)[3]);
+          }
 
           uint32_t slotCount = resource.uvtileWidth > 0 ? resource.uvtileWidth * resource.uvtileHeight : 1;
           assert(resource.images.size() == slotCount);

@@ -17,8 +17,10 @@
 
 #pragma once
 
+#include <array>
 #include <unordered_map>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include <gtl/cgpu/Cgpu.h>
@@ -34,6 +36,14 @@ namespace gtl
 
   using GiImagePtr = std::shared_ptr<CgpuImage>;
 
+  using GiChannelFallbacks = std::variant<std::array<float, 4>, std::array<uint32_t, 4>>;
+
+  struct GiTextureChannelInfo
+  {
+    GiChannelFallbacks fallbacks = std::array<float, 4>{ 0.0f, 0.0f, 0.0f, 0.0f };
+    uint32_t channelCount = 4;
+  };
+
   struct GiTextureResource
   {
     std::vector<GiImagePtr> images;
@@ -42,6 +52,8 @@ namespace gtl
     uint32_t uvtileWidth = 0; // 0 if this is not a uv-tile resource
     uint32_t uvtileHeight = 0;
     bool isNormalMap = false;
+    GiChannelFallbacks fallbacks = std::array<float, 4>{ 0.0f, 0.0f, 0.0f, 0.0f };
+    uint32_t channelCount = 4;
   };
 
   class GiTextureManager
@@ -80,16 +92,19 @@ namespace gtl
     {
       std::weak_ptr<CgpuImage> image;
       bool isNormalMap = false;
+      GiTextureChannelInfo channelInfo;
     };
 
     GiImagePtr makeImagePtr(bool destroyImmediately = false);
 
     GiImagePtr getFallbackImage();
 
-    ImageUploadInfo prepareImageUpload(const ImgioImage& imageData, bool keepHdr, bool isNormalMap);
+    ImageUploadInfo prepareImageUpload(const ImgioImage& imageData, bool keepHdr, bool isNormalMap,
+                                       const GiTextureChannelInfo& channelInfo);
 
     GiImagePtr createImage(const char* filePath, const ImgioImage& imageData,
-                           const ImageUploadInfo& uploadInfo, bool isNormalMap, bool destroyImmediately);
+                           const GiTextureChannelInfo& channelInfo, const ImageUploadInfo& uploadInfo,
+                           bool isNormalMap, bool destroyImmediately);
 
   private:
     CgpuContext* m_ctx;
