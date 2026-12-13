@@ -1842,13 +1842,6 @@ namespace gtl
 
     CGPU_RESOLVE_IMAGE(ctx, { handle }, iimage);
 
-    // FIXME: check device support
-    VkImageTiling vkImageTiling = VK_IMAGE_TILING_OPTIMAL;
-    if (!createInfo.is3d && bool((createInfo.usage & CgpuImageUsage::TransferSrc) | (createInfo.usage & CgpuImageUsage::TransferDst)))
-    {
-      vkImageTiling = VK_IMAGE_TILING_LINEAR;
-    }
-
     VkImageCreateInfo imageCreateInfo = {
       .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
       .pNext = nullptr,
@@ -1863,7 +1856,7 @@ namespace gtl
       .mipLevels = 1,
       .arrayLayers = 1,
       .samples = VK_SAMPLE_COUNT_1_BIT,
-      .tiling = vkImageTiling,
+      .tiling = VK_IMAGE_TILING_OPTIMAL,
       .usage = (VkImageUsageFlags) createInfo.usage,
       .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
       .queueFamilyIndexCount = 0,
