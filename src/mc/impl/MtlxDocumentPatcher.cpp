@@ -37,9 +37,6 @@ const char* TYPE_FLOAT = "float";
 const char* TYPE_INTEGER = "integer";
 const char* TYPE_BOOL = "boolean";
 
-const char* ENVVAR_DISABLE_USDUVTEXTURE_COLOR_SPACE_PATCHING =
-  "GTL_DISABLE_MTLX_USDUVTEXTURE_COLOR_SPACE_PATCHING";
-
 const char* ENVVAR_GEOMCOLOR_PRIMVAR_NAME = "GTL_GEOMCOLOR_PRIMVAR_NAME";
 
 void _SanitizeFilePath(std::string& path)
@@ -895,7 +892,7 @@ void _PatchDocumentWithCustomNodes(mx::DocumentPtr document, const std::string& 
 
 namespace gtl
 {
-  McMtlxDocumentPatcher::McMtlxDocumentPatcher([[maybe_unused]] const mx::DocumentPtr mtlxStdLib,
+  McMtlxDocumentPatcher::McMtlxDocumentPatcher(const mx::DocumentPtr mtlxStdLib,
                                                const std::string& customNodesPath)
   {
     m_stdlib = mtlxStdLib->copy();
@@ -935,10 +932,7 @@ namespace gtl
 
     _PatchImplicitTypeConversions(docCopy);
 
-    if (!getenv(ENVVAR_DISABLE_USDUVTEXTURE_COLOR_SPACE_PATCHING))
-    {
-      _PatchUsdUVTextureColorSpaces(docCopy);
-    }
+    _PatchUsdUVTextureColorSpaces(docCopy);
 
     _PatchNodeNames(docCopy);
 
