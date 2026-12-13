@@ -46,6 +46,45 @@ namespace
 
   constexpr static const float BYTES_TO_MIB = 1.0f / (1024.0f * 1024.0f);
 
+  CgpuImageFormat _TranslateImageFormat(ImgioFormat format)
+  {
+    switch (format)
+    {
+    case ImgioFormat::Rgba8Unorm: return CgpuImageFormat::R8G8B8A8Unorm;
+    case ImgioFormat::Rgba16Float: return CgpuImageFormat::R16G16B16A16Sfloat;
+    case ImgioFormat::R32Float: return CgpuImageFormat::R32Sfloat;
+    default: return CgpuImageFormat::Undefined;
+    }
+  }
+
+  // If all pixels have the same value, resize to 1x1
+  void _TryCompactConstantImage(ImgioImage& image)
+  {
+    size_t pixelCount = size_t(image.width) * image.height;
+    if (pixelCount <= 1)
+    {
+      return;
+    }
+
+    uint32_t bytesPerPixel = cgpuGetImageFormatBpp(_TranslateImageFormat(image.format));
+    assert(image.data.size() == pixelCount * bytesPerPixel);
+    size_t cmpSize = image.data.size() - bytesPerPixel;
+
+    const uint8_t* pixels = image.data.data();
+    if (memcmp(pixels, pixels + bytesPerPixel, cmpSize) != 0)
+    {
+      return;
+    }
+
+    float savedMib = float(cmpSize) * BYTES_TO_MIB;
+    GB_DEBUG("constant image {}x{} -> 1x1 (saved {:.3f} MiB)", image.width, image.height, savedMib);
+
+    image.width = 1;
+    image.height = 1;
+    image.size = bytesPerPixel;
+    image.data.resize(bytesPerPixel);
+  }
+
   bool _ReadImage(const char* filePath, GiAssetReader& assetReader, ImgioImage* img, ImgioLoadFlags flags)
   {
     GiAsset* asset = assetReader.open(filePath);
@@ -60,6 +99,12 @@ namespace
     bool loadResult = data && ImgioLoadImage(data, size, img, flags) == ImgioError::None;
 
     assetReader.close(asset);
+
+    if (loadResult)
+    {
+      _TryCompactConstantImage(*img);
+    }
+
     return loadResult;
   }
 
@@ -76,18 +121,6 @@ namespace
     }
     return flags;
   }
-
-  CgpuImageFormat _TranslateImageFormat(ImgioFormat format)
-  {
-    switch (format)
-    {
-    case ImgioFormat::Rgba8Unorm: return CgpuImageFormat::R8G8B8A8Unorm;
-    case ImgioFormat::Rgba16Float: return CgpuImageFormat::R16G16B16A16Sfloat;
-    case ImgioFormat::R32Float: return CgpuImageFormat::R32Sfloat;
-    default: return CgpuImageFormat::Undefined;
-    }
-  }
-
 
   enum class UvTileMode
   {
