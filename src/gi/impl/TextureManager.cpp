@@ -165,35 +165,144 @@ namespace
     }
   }
 
-  // If all pixels have the same value, resize to 1x1
-  void _TryCompactConstantImage(ImgioImage& image)
+  float _HalfToFloat(uint16_t value)
   {
-    size_t pixelCount = size_t(image.width) * image.height;
-    if (pixelCount <= 1)
+    uint32_t sign = uint32_t(value & 0x8000) << 16;
+    uint32_t exponent = (value >> 10) & 0x1F;
+    uint32_t mantissa = value & 0x3FF;
+
+    uint32_t bits;
+    if (exponent == 0)
     {
-      return;
+      if (mantissa == 0)
+      {
+        bits = sign;
+      }
+      else
+      {
+        exponent = 127 - 15 + 1;
+        while ((mantissa & 0x400) == 0)
+        {
+          mantissa <<= 1;
+          exponent--;
+        }
+        mantissa &= 0x3FF;
+        bits = sign | (exponent << 23) | (mantissa << 13);
+      }
+    }
+    else if (exponent == 31)
+    {
+      bits = sign | 0x7F800000u | (mantissa << 13);
+    }
+    else
+    {
+      bits = sign | ((exponent + (127 - 15)) << 23) | (mantissa << 13);
     }
 
-    uint32_t bytesPerPixel = ImgioGetFormatComponentSize(image.format) * image.channelCount;
-    assert(image.data.size() == pixelCount * bytesPerPixel);
-    size_t cmpSize = image.data.size() - bytesPerPixel;
-
-    const uint8_t* pixels = image.data.data();
-    if (memcmp(pixels, pixels + bytesPerPixel, cmpSize) != 0)
-    {
-      return;
-    }
-
-    float savedMib = float(cmpSize) * BYTES_TO_MIB;
-    GB_DEBUG("constant image {}x{} -> 1x1 (saved {:.3f} MiB)", image.width, image.height, savedMib);
-
-    image.width = 1;
-    image.height = 1;
-    image.size = bytesPerPixel;
-    image.data.resize(bytesPerPixel);
+    float result;
+    memcpy(&result, &bits, sizeof(float));
+    return result;
   }
 
-  bool _ReadImage(const char* filePath, GiAssetReader& assetReader, ImgioImage* img, ImgioLoadFlags flags)
+  bool _IsChannelConstant(const ImgioImage& image, uint32_t channel, uint32_t channelBytes, uint32_t bytesPerPixel)
+  {
+    size_t pixelCount = size_t(image.width) * image.height;
+
+    const uint8_t* pixels = image.data.data();
+    const uint8_t* first = pixels + channel * channelBytes;
+
+    for (size_t i = 1; i < pixelCount; i++)
+    {
+      if (memcmp(first, pixels + i * bytesPerPixel + channel * channelBytes, channelBytes) != 0)
+      {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  // Only trailing constant channels can be dropped without shifting data channels. Constant
+  // channels that are followed by data channels ('gaps') are kept. Three channels are only
+  // kept for 8-bit sRGB images, which can be BC7-compressed without an alpha channel.
+  void _DropTrailingConstantChannels(ImgioImage& image, GiTextureChannelInfo& channelInfo, bool isSrgb)
+  {
+    channelInfo = GiTextureChannelInfo{};
+
+    uint32_t channelBytes = ImgioGetFormatComponentSize(image.format);
+    uint32_t channelCount = image.channelCount;
+    uint32_t bytesPerPixel = channelBytes * channelCount;
+
+    if (channelCount <= 1 || bytesPerPixel == 0)
+    {
+      return;
+    }
+
+    size_t pixelCount = size_t(image.width) * image.height;
+    if (pixelCount == 0 || image.data.size() < pixelCount * bytesPerPixel)
+    {
+      return;
+    }
+
+    uint32_t keepCount = channelCount;
+    while (keepCount > 1 && _IsChannelConstant(image, keepCount - 1, channelBytes, bytesPerPixel))
+    {
+      keepCount--;
+    }
+
+    bool canKeepThreeChannels = isSrgb && image.format == ImgioFormat::Rgba8Unorm;
+
+    if (keepCount == channelCount || (keepCount == 3 && !canKeepThreeChannels))
+    {
+      return;
+    }
+
+    //float savedMib = float((channelCount - keepCount) * channelBytes * pixelCount) * BYTES_TO_MIB;
+    //GB_DEBUG("dropped constant channels {}x{} {} -> {} (saved {:.3f} MiB)",
+    //         image.width, image.height, channelCount, keepCount, savedMib);
+
+    // Channels >= keepCount are implicitly zero, except for alpha which defaults to one.
+    if (channelBytes == 1)
+    {
+      std::array<uint32_t, 4> fallbacks = { 0, 0, 0, 255 };
+      for (uint32_t c = keepCount; c < channelCount; c++)
+      {
+        fallbacks[c] = image.data[c];
+      }
+      channelInfo.fallbacks = fallbacks;
+    }
+    else
+    {
+      std::array<float, 4> fallbacks = { 0.0f, 0.0f, 0.0f, 1.0f };
+      for (uint32_t c = keepCount; c < channelCount; c++)
+      {
+        uint16_t raw;
+        memcpy(&raw, image.data.data() + c * channelBytes, sizeof(uint16_t));
+        fallbacks[c] = _HalfToFloat(raw);
+      }
+      channelInfo.fallbacks = fallbacks;
+    }
+
+    size_t compactBytesPerPixel = keepCount * channelBytes;
+    std::vector<uint8_t> compactData(pixelCount * compactBytesPerPixel);
+
+    const uint8_t* src = image.data.data();
+    uint8_t* dst = compactData.data();
+    for (size_t i = 0; i < pixelCount; i++)
+    {
+      memcpy(dst, src, compactBytesPerPixel);
+      src += bytesPerPixel;
+      dst += compactBytesPerPixel;
+    }
+
+    image.channelCount = keepCount;
+    image.size = compactData.size();
+    image.data = std::move(compactData);
+    channelInfo.channelCount = keepCount;
+  }
+
+  bool _ReadImage(const char* filePath, GiAssetReader& assetReader, ImgioImage* img, ImgioLoadFlags flags,
+                  bool compactChannels, bool requestedSrgb, GiTextureChannelInfo* channelInfo)
   {
     GiAsset* asset = assetReader.open(filePath);
     if (!asset)
@@ -208,9 +317,19 @@ namespace
 
     assetReader.close(asset);
 
-    if (loadResult)
+    if (loadResult && compactChannels)
     {
-      _TryCompactConstantImage(*img);
+      assert(channelInfo);
+
+      uint32_t channelCount = img->channelCount;
+      bool isSrgb = requestedSrgb || img->colorSpace == ImgioColorSpace::Srgb;
+
+      _DropTrailingConstantChannels(*img, *channelInfo, isSrgb);
+
+      if (img->channelCount != channelCount)
+      {
+        GB_DEBUG("dropped constant channels of \"{}\" ({} -> {})", filePath, channelCount, img->channelCount);
+      }
     }
 
     return loadResult;
@@ -615,7 +734,8 @@ namespace gtl
     ImgioLoadFlags loadFlags = _MakeLoadFlags(keepHdr, m_greyscaleChannelToRgb);
 
     ImgioImage imageData;
-    if (!_ReadImage(filePath, m_assetReader, &imageData, loadFlags) || imageData.format == ImgioFormat::Unsupported)
+    if (!_ReadImage(filePath, m_assetReader, &imageData, loadFlags, false, false, nullptr) ||
+        imageData.format == ImgioFormat::Unsupported)
     {
       return nullptr;
     }
@@ -625,11 +745,12 @@ namespace gtl
     bool isSrgb = (imageData.colorSpace == ImgioColorSpace::Srgb);
     ImageUploadInfo uploadInfo = prepareImageUpload(imageData, isSrgb);
 
-    return createImage(filePath, imageData, uploadInfo, destroyImmediately);
+    return createImage(filePath, imageData, GiTextureChannelInfo{}, uploadInfo, destroyImmediately);
   }
 
   GiImagePtr GiTextureManager::createImage(const char* filePath, const ImgioImage& imageData,
-                                           const ImageUploadInfo& uploadInfo, bool destroyImmediately)
+                                           const GiTextureChannelInfo& channelInfo, const ImageUploadInfo& uploadInfo,
+                                           bool destroyImmediately)
   {
     const uint8_t* imageBytes = uploadInfo.preparedData.empty() ? imageData.data.data() : uploadInfo.preparedData.data();
 
@@ -658,7 +779,8 @@ namespace gtl
 
     m_fileCache[filePath] = {
       .image = std::weak_ptr<CgpuImage>(image),
-      .colorSpace = imageData.colorSpace
+      .colorSpace = imageData.colorSpace,
+      .channelInfo = channelInfo
     };
 
     return image;
@@ -716,6 +838,8 @@ namespace gtl
       ImageUploadInfo uploadInfo;
       ImgioColorSpace colorSpace = ImgioColorSpace::Default;
       bool requestedSrgb = false;
+      GiTextureChannelInfo channelInfo;
+      bool compactChannels = true;
     };
 
     std::vector<ResourceLoadInfo> loadInfos(texCount);
@@ -724,23 +848,34 @@ namespace gtl
     std::vector<uint32_t> loadIndices;
     std::unordered_set<std::string> scheduledPaths;
 
-    auto requestImage = [&](const std::string& path, bool requestedSrgb) -> int32_t {
+    auto requestImage = [&](const std::string& path, bool requestedSrgb, bool isUvTile) -> int32_t {
       auto it = pathToRequest.find(path);
       if (it != pathToRequest.end())
       {
         loadRequests[it->second].requestedSrgb |= requestedSrgb;
+
+        if (isUvTile)
+        {
+          loadRequests[it->second].compactChannels = false;
+        }
+
         return it->second;
       }
 
       int32_t index = (int32_t) loadRequests.size();
       pathToRequest.emplace(path, index);
-      loadRequests.push_back({ .path = path, .requestedSrgb = requestedSrgb });
+      loadRequests.push_back({ .path = path, .requestedSrgb = requestedSrgb, .compactChannels = !isUvTile });
 
       auto cacheResult = m_fileCache.find(path);
       if (cacheResult != m_fileCache.end() && cacheResult->second.image.lock())
       {
-        GB_DEBUG("found image \"{}\" in cache", path);
-        return index;
+        GiImagePtr image = cacheResult->second.image.lock();
+        if (image)
+        {
+          GB_DEBUG("found image \"{}\" in cache", path);
+          loadRequests[index].channelInfo = cacheResult->second.channelInfo;
+          return index;
+        }
       }
 
       if (scheduledPaths.insert(path).second)
@@ -764,7 +899,7 @@ namespace gtl
       UvTileMask mask = _SplitUvTileMask(textureDescription.filePath);
       if (mask.mode == UvTileMode::None)
       {
-        loadInfos[i].imageRequests.push_back(requestImage(textureDescription.filePath, requestedSrgb));
+        loadInfos[i].imageRequests.push_back(requestImage(textureDescription.filePath, requestedSrgb, false));
         continue;
       }
 
@@ -809,7 +944,7 @@ namespace gtl
       {
         uint32_t x = uint32_t(tile.u - minU);
         uint32_t y = uint32_t(tile.v - minV);
-        info.imageRequests[size_t(y) * info.uvtileWidth + x] = requestImage(tile.path, requestedSrgb);
+        info.imageRequests[size_t(y) * info.uvtileWidth + x] = requestImage(tile.path, requestedSrgb, true);
       }
     }
 
@@ -827,7 +962,8 @@ namespace gtl
       m_threadPool.submit([&, i]() {
         LoadRequest& request = loadRequests[i];
 
-        bool success = _ReadImage(request.path.c_str(), m_assetReader, &request.imageData, loadFlags) &&
+        bool success = _ReadImage(request.path.c_str(), m_assetReader, &request.imageData, loadFlags,
+                                  request.compactChannels, request.requestedSrgb, &request.channelInfo) &&
                        request.imageData.format != ImgioFormat::Unsupported;
 
         if (success)
@@ -877,7 +1013,7 @@ namespace gtl
       readyCv.notify_all(); // wake workers waiting for a free ready slot.
 
       LoadRequest& request = loadRequests[i];
-      requestImages[i] = createImage(request.path.c_str(), request.imageData, request.uploadInfo, false);
+      requestImages[i] = createImage(request.path.c_str(), request.imageData, request.channelInfo, request.uploadInfo, false);
       request.colorSpace = request.imageData.colorSpace;
       request.imageData = {};
       request.uploadInfo = {};
@@ -900,6 +1036,8 @@ namespace gtl
         {
           loadRequests[i].colorSpace = cacheResult->second.colorSpace;
         }
+
+        loadRequests[i].channelInfo = cacheResult->second.channelInfo;
       }
     }
 
@@ -1012,6 +1150,10 @@ namespace gtl
         int32_t requestIndex = info.imageRequests[0];
         image = requestImages[requestIndex];
         resource.colorSpace = _ResolveColorSpace(textureResource.colorSpace, loadRequests[requestIndex].colorSpace);
+
+        const GiTextureChannelInfo& channelInfo = loadRequests[requestIndex].channelInfo;
+        resource.fallbacks = channelInfo.fallbacks;
+        resource.channelCount = channelInfo.channelCount;
       }
 
       if (!image)
@@ -1041,3 +1183,161 @@ namespace gtl
     return true;
   }
 }
+
+#ifdef GI_TEST_EXECUTABLE
+#include <doctest/doctest.h>
+
+namespace
+{
+  using namespace gtl;
+
+  ImgioImage _MakeTestImage(uint32_t channelCount, std::vector<uint8_t> data,
+                            ImgioFormat format = ImgioFormat::Rgba8Unorm)
+  {
+    ImgioImage image;
+    image.format = format;
+    image.channelCount = channelCount;
+    image.width = (uint32_t) (data.size() / (channelCount * ImgioGetFormatComponentSize(format)));
+    image.height = 1;
+    image.size = data.size();
+    image.data = std::move(data);
+    return image;
+  }
+
+  std::vector<uint32_t> _UintFallbacks(const GiTextureChannelInfo& channelInfo)
+  {
+    const auto* fallbacks = std::get_if<std::array<uint32_t, 4>>(&channelInfo.fallbacks);
+    REQUIRE(fallbacks);
+    return { (*fallbacks)[0], (*fallbacks)[1], (*fallbacks)[2], (*fallbacks)[3] };
+  }
+}
+
+TEST_CASE("TextureManager.DropConstantAlphaChannelOfSrgbImage")
+{
+  // RGBA sRGB: constant alpha is dropped because BC7 supports encoding RGB.
+  ImgioImage image = _MakeTestImage(4, { 1, 2, 3, 10,  4, 5, 6, 10 });
+  GiTextureChannelInfo channelInfo;
+
+  _DropTrailingConstantChannels(image, channelInfo, true);
+
+  CHECK_EQ(image.channelCount, 3u);
+  CHECK_EQ(image.data, (std::vector<uint8_t>{ 1, 2, 3, 4, 5, 6 }));
+  CHECK_EQ(channelInfo.channelCount, 3u);
+  CHECK_EQ(_UintFallbacks(channelInfo), (std::vector<uint32_t>{ 0, 0, 0, 10 }));
+}
+
+TEST_CASE("TextureManager.KeepConstantAlphaChannelOfLinearImage")
+{
+  // RGBA linear: no three-channel GPU format is available, so alpha is kept.
+  ImgioImage image = _MakeTestImage(4, { 1, 2, 3, 10,  4, 5, 6, 10 });
+  GiTextureChannelInfo channelInfo;
+
+  _DropTrailingConstantChannels(image, channelInfo, false);
+
+  CHECK_EQ(image.channelCount, 4u);
+  CHECK_EQ(image.data.size(), 8u);
+  CHECK_EQ(channelInfo.channelCount, 4u);
+}
+
+TEST_CASE("TextureManager.DropTrailingConstantChannels")
+{
+  // Both blue and alpha are constant, so only red and green are kept.
+  ImgioImage image = _MakeTestImage(4, { 1, 2, 50, 200,  3, 4, 50, 200 });
+  GiTextureChannelInfo channelInfo;
+
+  _DropTrailingConstantChannels(image, channelInfo, true);
+
+  CHECK_EQ(image.channelCount, 2u);
+  CHECK_EQ(image.data, (std::vector<uint8_t>{ 1, 2, 3, 4 }));
+  CHECK_EQ(channelInfo.channelCount, 2u);
+  CHECK_EQ(_UintFallbacks(channelInfo), (std::vector<uint32_t>{ 0, 0, 50, 200 }));
+}
+
+TEST_CASE("TextureManager.KeepConstantChannelsFollowedByDataChannels")
+{
+  // Green is constant but followed by data channels, so it is kept.
+  ImgioImage image = _MakeTestImage(4, { 1, 70, 3, 10,  4, 70, 6, 11 });
+  GiTextureChannelInfo channelInfo;
+
+  _DropTrailingConstantChannels(image, channelInfo, true);
+
+  CHECK_EQ(image.channelCount, 4u);
+  CHECK_EQ(image.data.size(), 8u);
+  CHECK_EQ(channelInfo.channelCount, 4u);
+}
+
+TEST_CASE("TextureManager.DropConstantChannelSuffix")
+{
+  // Only red contains data; the whole suffix is constant.
+  ImgioImage image = _MakeTestImage(4, { 1, 70, 80, 90,  5, 70, 80, 90 });
+  GiTextureChannelInfo channelInfo;
+
+  _DropTrailingConstantChannels(image, channelInfo, false);
+
+  CHECK_EQ(image.channelCount, 1u);
+  CHECK_EQ(image.data, (std::vector<uint8_t>{ 1, 5 }));
+  CHECK_EQ(channelInfo.channelCount, 1u);
+  CHECK_EQ(_UintFallbacks(channelInfo), (std::vector<uint32_t>{ 0, 70, 80, 90 }));
+}
+
+TEST_CASE("TextureManager.DropConstantChannelOfRgbImage")
+{
+  ImgioImage image = _MakeTestImage(3, { 1, 2, 50,  3, 4, 50 });
+  GiTextureChannelInfo channelInfo;
+
+  _DropTrailingConstantChannels(image, channelInfo, false);
+
+  CHECK_EQ(image.channelCount, 2u);
+  CHECK_EQ(image.data, (std::vector<uint8_t>{ 1, 2, 3, 4 }));
+  CHECK_EQ(channelInfo.channelCount, 2u);
+  CHECK_EQ(_UintFallbacks(channelInfo), (std::vector<uint32_t>{ 0, 0, 50, 255 }));
+}
+
+TEST_CASE("TextureManager.DropConstantChannelsOfFloatImage")
+{
+  // RGBA16F with R=1, G=2, B=0.5, A=1 and constant blue/alpha.
+  ImgioImage image = _MakeTestImage(4, {
+    0x00, 0x3C, 0x00, 0x40, 0x00, 0x38, 0x00, 0x3C,
+    0x00, 0x40, 0x00, 0x3C, 0x00, 0x38, 0x00, 0x3C
+  }, ImgioFormat::Rgba16Float);
+  GiTextureChannelInfo channelInfo;
+
+  _DropTrailingConstantChannels(image, channelInfo, false);
+
+  CHECK_EQ(image.channelCount, 2u);
+  CHECK_EQ(channelInfo.channelCount, 2u);
+
+  const auto* fallbacks = std::get_if<std::array<float, 4>>(&channelInfo.fallbacks);
+  REQUIRE(fallbacks);
+  CHECK_EQ((*fallbacks)[2], 0.5f);
+  CHECK_EQ((*fallbacks)[3], 1.0f);
+}
+
+TEST_CASE("TextureManager.KeepSingleChannelImage")
+{
+  ImgioImage image = _MakeTestImage(1, { 1, 2 });
+  GiTextureChannelInfo channelInfo;
+
+  _DropTrailingConstantChannels(image, channelInfo, true);
+
+  CHECK_EQ(image.channelCount, 1u);
+  CHECK_EQ(image.data, (std::vector<uint8_t>{ 1, 2 }));
+  CHECK_EQ(channelInfo.channelCount, 4u);
+}
+
+TEST_CASE("TextureManager.DropConstantChannelsOfFullyConstantImage")
+{
+  // Every channel is constant, so all but one are dropped. The pixel count is kept.
+  ImgioImage image = _MakeTestImage(4, { 10, 20, 30, 40,  10, 20, 30, 40 });
+  GiTextureChannelInfo channelInfo;
+
+  _DropTrailingConstantChannels(image, channelInfo, true);
+
+  CHECK_EQ(image.width, 2u);
+  CHECK_EQ(image.height, 1u);
+  CHECK_EQ(image.channelCount, 1u);
+  CHECK_EQ(image.data, (std::vector<uint8_t>{ 10, 10 }));
+  CHECK_EQ(channelInfo.channelCount, 1u);
+  CHECK_EQ(_UintFallbacks(channelInfo), (std::vector<uint32_t>{ 0, 20, 30, 40 }));
+}
+#endif

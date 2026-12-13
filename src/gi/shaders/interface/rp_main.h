@@ -155,9 +155,12 @@ struct TextureInfo
 {
   GI_UINT imageIndexAndUvtileMin; // imageIndex:16 | uvtileMinU:8 | uvtileMinV:8
   GI_UINT uvtileWidthAndHeight;   // uvtileWidth:16 | uvtileHeight:16
+  GI_UINT channelCount;           // number of channels stored in the texture
+  GI_UINT padding0;
+  GI_VEC4 fallbackValues;         // values for channels beyond channelCount
 };
 #ifdef __cplusplus
-static_assert(sizeof(TextureInfo) == 8);
+static_assert(sizeof(TextureInfo) == 32);
 #endif
 
 struct BlasPayloadBufferPreamble
