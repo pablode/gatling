@@ -36,4 +36,6 @@ namespace gtl
                             size_t size,
                             ImgioImage* img,
                             ImgioLoadFlags flags = ImgioLoadFlags::None);
+
+  uint32_t ImgioGetFormatComponentSize(ImgioFormat format);
 }

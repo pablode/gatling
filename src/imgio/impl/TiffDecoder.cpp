@@ -24,6 +24,7 @@
 
 #include <sstream>
 #include <atomic>
+#include <vector>
 
 namespace gtl
 {
@@ -59,17 +60,72 @@ namespace gtl
       return ImgioError::Decode;
     }
 
-    img->format = ImgioFormat::Rgba8Unorm;
-    img->size = size_t(img->width) * img->height * 4;
-    img->data.resize(img->size);
+    uint16_t photometric = PHOTOMETRIC_MINISBLACK;
+    TIFFGetField(tiff, TIFFTAG_PHOTOMETRIC, &photometric);
 
-    int result = TIFFReadRGBAImageOriented(tiff, img->width, img->height, (uint32_t*) &img->data[0], ORIENTATION_BOTLEFT, 1);
+    uint16_t extraSampleCount = 0;
+    uint16_t* extraSampleTypes = nullptr;
+    bool hasAlpha = false;
+
+    if (TIFFGetField(tiff, TIFFTAG_EXTRASAMPLES, &extraSampleCount, &extraSampleTypes))
+    {
+      for (uint16_t i = 0; i < extraSampleCount; i++)
+      {
+        if (extraSampleTypes[i] == EXTRASAMPLE_ASSOCALPHA ||
+            extraSampleTypes[i] == EXTRASAMPLE_UNASSALPHA)
+        {
+          hasAlpha = true;
+          break;
+        }
+      }
+    }
+
+    bool isGreyscale = (photometric == PHOTOMETRIC_MINISBLACK || photometric == PHOTOMETRIC_MINISWHITE);
+    uint32_t baseChannelCount = isGreyscale ? 1 : 3;
+    uint32_t channelCount = baseChannelCount + (hasAlpha ? 1 : 0);
+
+    size_t pixelCount = size_t(img->width) * img->height;
+    std::vector<uint32_t> rgbaData(pixelCount);
+
+    int result = TIFFReadRGBAImageOriented(tiff, img->width, img->height, rgbaData.data(), ORIENTATION_BOTLEFT, 1);
 
     TIFFClose(tiff);
 
     if (!result)
     {
       return ImgioError::Decode;
+    }
+
+    img->channelCount = channelCount;
+    img->format = ImgioFormat::Rgba8Unorm;
+    img->size = pixelCount * channelCount;
+    img->data.resize(img->size);
+
+    for (size_t i = 0; i < pixelCount; i++)
+    {
+      uint32_t pixel = rgbaData[i];
+      uint8_t* dst = &img->data[i * channelCount];
+
+      if (isGreyscale)
+      {
+        dst[0] = TIFFGetR(pixel);
+
+        if (hasAlpha)
+        {
+          dst[1] = TIFFGetA(pixel);
+        }
+      }
+      else
+      {
+        dst[0] = TIFFGetR(pixel);
+        dst[1] = TIFFGetG(pixel);
+        dst[2] = TIFFGetB(pixel);
+
+        if (hasAlpha)
+        {
+          dst[3] = TIFFGetA(pixel);
+        }
+      }
     }
 
     return ImgioError::None;

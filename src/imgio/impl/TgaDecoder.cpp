@@ -36,9 +36,9 @@ namespace gtl
 
     int width;
     int height;
-    int num_components;
-    uint8_t* rgbaData = stbi_load_from_memory((const stbi_uc*) data, (int) size, &width, &height, &num_components, 4);
-    if (!rgbaData)
+    int channelCount;
+    uint8_t* pixelData = stbi_load_from_memory((const stbi_uc*) data, (int) size, &width, &height, &channelCount, 0);
+    if (!pixelData)
     {
       const char* reason = stbi_failure_reason();
       if (reason && strcmp(reason, "Image not of any known type, or corrupt") == 0)
@@ -50,12 +50,13 @@ namespace gtl
 
     img->width = (uint32_t) width;
     img->height = (uint32_t) height;
+    img->channelCount = (uint32_t) channelCount;
     img->format = ImgioFormat::Rgba8Unorm;
-    img->size = size_t(img->width) * img->height * 4;
+    img->size = size_t(img->width) * img->height * img->channelCount;
     img->data.resize(img->size);
-    memcpy(&img->data[0], rgbaData, img->size);
+    memcpy(&img->data[0], pixelData, img->size);
 
-    stbi_image_free(rgbaData);
+    stbi_image_free(pixelData);
     return ImgioError::None;
   }
 }

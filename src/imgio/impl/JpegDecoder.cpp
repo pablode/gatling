@@ -47,7 +47,28 @@ namespace gtl
     img->width = (uint32_t) width;
     img->height = (uint32_t) height;
 
-    int pixelFormat = TJPF_RGBA;
+    int pixelFormat;
+    uint32_t channelCount;
+
+    switch (colorspace)
+    {
+    case TJCS_GRAY:
+      pixelFormat = TJPF_GRAY;
+      channelCount = 1;
+      break;
+    case TJCS_CMYK:
+    case TJCS_YCCK:
+      // CMYK/YCCK JPEG images can only be decompressed to CMYK pixels.
+      pixelFormat = TJPF_CMYK;
+      channelCount = 4;
+      break;
+    default:
+      pixelFormat = TJPF_RGB;
+      channelCount = 3;
+      break;
+    }
+
+    img->channelCount = channelCount;
     img->format = ImgioFormat::Rgba8Unorm;
     img->size = size_t(img->width) * img->height * tjPixelSize[pixelFormat];
     img->data.resize(img->size);

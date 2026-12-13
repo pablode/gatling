@@ -40,13 +40,16 @@ namespace gtl
     R32Float
   };
 
+  // The format describes the component type; the number of components per pixel is
+  // stored in ImgioImage::channelCount and ranges from 1 to 4.
   struct ImgioImage
   {
     ImgioFormat format = ImgioFormat::Rgba8Unorm;
     ImgioColorSpace colorSpace = ImgioColorSpace::Default;
-    uint32_t width;
-    uint32_t height;
-    size_t size;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t channelCount = 4;
+    size_t size = 0;
     std::vector<uint8_t> data;
   };
 }

@@ -57,12 +57,14 @@ namespace gtl
 
   static void _FlipImage(ImgioImage* img)
   {
+    uint32_t channelCount = img->channelCount;
+
     for (uint32_t i = 0; i < img->height / 2; i++)
     for (uint32_t j = 0; j < img->width; j++)
-    for (uint32_t k = 0; k < 4; k++)
+    for (uint32_t k = 0; k < channelCount; k++)
     {
-      uint32_t ipix = (i * img->width + j) * 4;
-      uint32_t opix = ((img->height - i - 1) * img->width + j) * 4;
+      uint32_t ipix = (i * img->width + j) * channelCount;
+      uint32_t opix = ((img->height - i - 1) * img->width + j) * channelCount;
 
       std::swap(img->data[ipix + k], img->data[opix + k]);
     }
@@ -71,24 +73,13 @@ namespace gtl
   ImgioError ImgioPngDecoder::decode(size_t size, const void* data, ImgioImage* img)
   {
     int err;
+    int pixelFormat = SPNG_FMT_RGBA8;
+    uint32_t channelCount = 4;
+    bool compactChannels = false;
 
     spng_ctx* ctx = spng_ctx_new(0);
 
     err = spng_set_png_buffer(ctx, data, size);
-    if (err != SPNG_OK)
-    {
-      goto fail;
-    }
-
-    err = spng_decoded_image_size(ctx, SPNG_FMT_RGBA8, &img->size);
-    if (err != SPNG_OK)
-    {
-      goto fail;
-    }
-
-    img->data.resize(img->size);
-
-    err = spng_decode_image(ctx, &img->data[0], img->size, SPNG_FMT_RGBA8, 0);
     if (err != SPNG_OK)
     {
       goto fail;
@@ -101,8 +92,80 @@ namespace gtl
       goto fail;
     }
 
+    switch (ihdr.color_type)
+    {
+    case SPNG_COLOR_TYPE_GRAYSCALE:
+      channelCount = 1;
+      if (ihdr.bit_depth <= 8)
+      {
+        pixelFormat = SPNG_FMT_G8;
+      }
+      else
+      {
+        // The G8 output format is limited to 8-bit greyscale sources.
+        pixelFormat = SPNG_FMT_RGBA8;
+        compactChannels = true;
+      }
+      break;
+    case SPNG_COLOR_TYPE_GRAYSCALE_ALPHA:
+      // The GA8 output format is limited to greyscale sources with a tRNS chunk.
+      pixelFormat = SPNG_FMT_RGBA8;
+      channelCount = 2;
+      compactChannels = true;
+      break;
+    case SPNG_COLOR_TYPE_TRUECOLOR:
+    case SPNG_COLOR_TYPE_INDEXED:
+      pixelFormat = SPNG_FMT_RGB8;
+      channelCount = 3;
+      break;
+    case SPNG_COLOR_TYPE_TRUECOLOR_ALPHA:
+      pixelFormat = SPNG_FMT_RGBA8;
+      channelCount = 4;
+      break;
+    default:
+      err = SPNG_EINVAL;
+      goto fail;
+    }
+
+    err = spng_decoded_image_size(ctx, pixelFormat, &img->size);
+    if (err != SPNG_OK)
+    {
+      goto fail;
+    }
+
+    img->data.resize(img->size);
+
+    err = spng_decode_image(ctx, &img->data[0], img->size, pixelFormat, 0);
+    if (err != SPNG_OK)
+    {
+      goto fail;
+    }
+
+    if (compactChannels)
+    {
+      size_t pixelCount = size_t(ihdr.width) * ihdr.height;
+      std::vector<uint8_t> compactedData(pixelCount * channelCount);
+
+      for (size_t i = 0; i < pixelCount; i++)
+      {
+        const uint8_t* src = &img->data[i * 4];
+        uint8_t* dst = &compactedData[i * channelCount];
+
+        dst[0] = src[0];
+
+        if (channelCount == 2)
+        {
+          dst[1] = src[3];
+        }
+      }
+
+      img->data = std::move(compactedData);
+      img->size = img->data.size();
+    }
+
     img->width = ihdr.width;
     img->height = ihdr.height;
+    img->channelCount = channelCount;
     img->format = ImgioFormat::Rgba8Unorm;
     img->colorSpace = _ReadColorSpace(ctx);
 

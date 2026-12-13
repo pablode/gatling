@@ -41,9 +41,11 @@ namespace gtl
 
     stbi_set_flip_vertically_on_load(1);
 
+    constexpr static const uint32_t CHANNEL_COUNT = 3;
+
     int width;
     int height;
-    float* hdrData = stbi_loadf_from_memory((const stbi_uc*) data, (int) size, &width, &height, nullptr, 4);
+    float* hdrData = stbi_loadf_from_memory((const stbi_uc*) data, (int) size, &width, &height, nullptr, CHANNEL_COUNT);
 
     if (!hdrData)
     {
@@ -52,8 +54,9 @@ namespace gtl
 
     img->width = (uint32_t) width;
     img->height = (uint32_t) height;
+    img->channelCount = CHANNEL_COUNT;
 
-    uint32_t bytesPerPixel = keepHdr ? 8 : 4;
+    uint32_t bytesPerPixel = img->channelCount * (keepHdr ? 2 : 1);
 
     img->size = size_t(img->width) * img->height * bytesPerPixel;
     img->data.resize(img->size, 0);
@@ -67,9 +70,9 @@ namespace gtl
     for (uint32_t i = 0; i < img->width; i++)
     for (uint32_t j = 0; j < img->height; j++)
     {
-      uint32_t idx = (i + j * img->width) * 4;
+      uint32_t idx = (i + j * img->width) * CHANNEL_COUNT;
 
-      for (uint32_t k = 0; k < 4; k++)
+      for (uint32_t k = 0; k < CHANNEL_COUNT; k++)
       {
         if (keepHdr)
         {

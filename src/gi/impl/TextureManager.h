@@ -73,7 +73,7 @@ namespace gtl
       uint32_t width = 0;
       uint32_t height = 0;
       size_t size = 0;
-      std::vector<uint8_t> compressedData;
+      std::vector<uint8_t> preparedData;
     };
 
     struct CachedImage

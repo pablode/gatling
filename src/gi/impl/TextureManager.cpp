@@ -80,6 +80,8 @@ namespace
     bc7enc_compress_block_params params;
     bc7enc_compress_block_params_init(&params);
 
+    uint32_t channelCount = image.channelCount;
+
     uint8_t blockPixels[BC7_BLOCK_SIZE * BC7_BLOCK_SIZE * 4];
 
     for (uint32_t blockY = 0; blockY < blockCountY; blockY++)
@@ -93,8 +95,13 @@ namespace
           for (uint32_t x = 0; x < BC7_BLOCK_SIZE; x++)
           {
             uint32_t srcX = std::min(blockX * BC7_BLOCK_SIZE + x, image.width - 1);
-            const uint8_t* srcPixel = &image.data[(size_t(srcY) * image.width + srcX) * 4];
-            memcpy(&blockPixels[(y * BC7_BLOCK_SIZE + x) * 4], srcPixel, 4);
+            const uint8_t* srcPixel = &image.data[(size_t(srcY) * image.width + srcX) * channelCount];
+            uint8_t* dstPixel = &blockPixels[(y * BC7_BLOCK_SIZE + x) * 4];
+
+            dstPixel[0] = srcPixel[0];
+            dstPixel[1] = (channelCount > 1) ? srcPixel[1] : 0;
+            dstPixel[2] = (channelCount > 2) ? srcPixel[2] : 0;
+            dstPixel[3] = (channelCount > 3) ? srcPixel[3] : 255;
           }
         }
 
@@ -106,14 +113,55 @@ namespace
     return compressedData;
   }
 
-  CgpuImageFormat _TranslateImageFormat(ImgioFormat format)
+  CgpuImageFormat _TranslateImageFormat(ImgioFormat format, uint32_t channelCount)
   {
     switch (format)
     {
-    case ImgioFormat::Rgba8Unorm: return CgpuImageFormat::R8G8B8A8Unorm;
-    case ImgioFormat::Rgba16Float: return CgpuImageFormat::R16G16B16A16Sfloat;
-    case ImgioFormat::R32Float: return CgpuImageFormat::R32Sfloat;
-    default: return CgpuImageFormat::Undefined;
+    case ImgioFormat::Rgba8Unorm:
+      if (channelCount == 1) { return CgpuImageFormat::R8Unorm; }
+      if (channelCount == 2) { return CgpuImageFormat::R8G8Unorm; }
+      return CgpuImageFormat::R8G8B8A8Unorm;
+    case ImgioFormat::Rgba16Float:
+      if (channelCount <= 2) { return CgpuImageFormat::R16G16Sfloat; }
+      return CgpuImageFormat::R16G16B16A16Sfloat;
+    case ImgioFormat::R32Float:
+      return CgpuImageFormat::R32Sfloat;
+    default:
+      return CgpuImageFormat::Undefined;
+    }
+  }
+
+  // Formats with fewer channels than the GPU format requires are expanded. Missing
+  // channels default to zero, except for alpha, which defaults to one.
+  void _ExpandImageChannels(const ImgioImage& image, uint32_t channelCount, std::vector<uint8_t>& data)
+  {
+    uint32_t componentSize = ImgioGetFormatComponentSize(image.format);
+    uint32_t srcChannelCount = image.channelCount;
+    size_t pixelCount = size_t(image.width) * image.height;
+
+    data.resize(pixelCount * channelCount * componentSize, 0);
+
+    for (size_t i = 0; i < pixelCount; i++)
+    {
+      const uint8_t* src = &image.data[i * srcChannelCount * componentSize];
+      uint8_t* dst = &data[i * channelCount * componentSize];
+      memcpy(dst, src, srcChannelCount * componentSize);
+    }
+
+    if (channelCount == 4 && srcChannelCount < 4 && componentSize <= 2)
+    {
+      uint8_t alphaBytes[2] = { 0xFF, 0x00 };
+      if (componentSize == 2)
+      {
+        alphaBytes[0] = 0x00;
+        alphaBytes[1] = 0x3C; // half(1.0)
+      }
+
+      for (size_t i = 0; i < pixelCount; i++)
+      {
+        uint8_t* dst = &data[(i * channelCount + 3) * componentSize];
+        memcpy(dst, alphaBytes, componentSize);
+      }
     }
   }
 
@@ -126,7 +174,7 @@ namespace
       return;
     }
 
-    uint32_t bytesPerPixel = cgpuGetImageFormatBpp(_TranslateImageFormat(image.format));
+    uint32_t bytesPerPixel = ImgioGetFormatComponentSize(image.format) * image.channelCount;
     assert(image.data.size() == pixelCount * bytesPerPixel);
     size_t cmpSize = image.data.size() - bytesPerPixel;
 
@@ -446,30 +494,39 @@ namespace gtl
   GiTextureManager::ImageUploadInfo GiTextureManager::prepareImageUpload(const ImgioImage& imageData, bool isSrgb)
   {
     ImageUploadInfo uploadInfo;
-    uploadInfo.format = _TranslateImageFormat(imageData.format);
+    uploadInfo.format = _TranslateImageFormat(imageData.format, imageData.channelCount);
     uploadInfo.width = imageData.width;
     uploadInfo.height = imageData.height;
     uploadInfo.size = imageData.size;
 
-    if (imageData.format != ImgioFormat::Rgba8Unorm || !isSrgb)
+    if (imageData.format == ImgioFormat::Rgba8Unorm && isSrgb)
     {
-      return uploadInfo;
+      uint32_t paddedWidth = (imageData.width + BC7_BLOCK_SIZE - 1) / BC7_BLOCK_SIZE * BC7_BLOCK_SIZE;
+      uint32_t paddedHeight = (imageData.height + BC7_BLOCK_SIZE - 1) / BC7_BLOCK_SIZE * BC7_BLOCK_SIZE;
+      size_t compressedSize = size_t(paddedWidth / BC7_BLOCK_SIZE) * (paddedHeight / BC7_BLOCK_SIZE) * BC7_BLOCK_BYTES;
+
+      if (compressedSize < imageData.size)
+      {
+        uploadInfo.preparedData = _CompressImageToBc7(imageData, paddedWidth, paddedHeight);
+        uploadInfo.format = CgpuImageFormat::Bc7Unorm;
+        uploadInfo.width = paddedWidth;
+        uploadInfo.height = paddedHeight;
+        uploadInfo.size = uploadInfo.preparedData.size();
+        return uploadInfo;
+      }
     }
 
-    uint32_t paddedWidth = (imageData.width + BC7_BLOCK_SIZE - 1) / BC7_BLOCK_SIZE * BC7_BLOCK_SIZE;
-    uint32_t paddedHeight = (imageData.height + BC7_BLOCK_SIZE - 1) / BC7_BLOCK_SIZE * BC7_BLOCK_SIZE;
-    size_t compressedSize = size_t(paddedWidth / BC7_BLOCK_SIZE) * (paddedHeight / BC7_BLOCK_SIZE) * BC7_BLOCK_BYTES;
-
-    if (compressedSize >= imageData.size)
+    uint32_t componentSize = ImgioGetFormatComponentSize(imageData.format);
+    if (componentSize > 0)
     {
-      return uploadInfo;
-    }
+      uint32_t targetChannelCount = cgpuGetImageFormatBpp(uploadInfo.format) / componentSize;
 
-    uploadInfo.compressedData = _CompressImageToBc7(imageData, paddedWidth, paddedHeight);
-    uploadInfo.format = CgpuImageFormat::Bc7Unorm;
-    uploadInfo.width = paddedWidth;
-    uploadInfo.height = paddedHeight;
-    uploadInfo.size = uploadInfo.compressedData.size();
+      if (targetChannelCount > imageData.channelCount)
+      {
+        _ExpandImageChannels(imageData, targetChannelCount, uploadInfo.preparedData);
+        uploadInfo.size = uploadInfo.preparedData.size();
+      }
+    }
 
     return uploadInfo;
   }
@@ -574,7 +631,7 @@ namespace gtl
   GiImagePtr GiTextureManager::createImage(const char* filePath, const ImgioImage& imageData,
                                            const ImageUploadInfo& uploadInfo, bool destroyImmediately)
   {
-    const uint8_t* imageBytes = uploadInfo.compressedData.empty() ? imageData.data.data() : uploadInfo.compressedData.data();
+    const uint8_t* imageBytes = uploadInfo.preparedData.empty() ? imageData.data.data() : uploadInfo.preparedData.data();
 
     CgpuImageCreateInfo createInfo = {
       .width = uploadInfo.width,

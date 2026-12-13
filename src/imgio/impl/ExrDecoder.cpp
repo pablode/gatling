@@ -40,7 +40,7 @@
 
 namespace
 {
-  constexpr size_t RGBA_CHANNEL_COUNT = 4;
+  constexpr size_t MAX_CHANNEL_COUNT = 4;
   constexpr int NO_SPECIAL_INDEX = 10000;
 
   class _MemStream : public Imf::IStream
@@ -156,7 +156,7 @@ namespace gtl
     struct _ExrLayout
     {
       Imath::Box2i dataWindow;
-      std::array<std::string, RGBA_CHANNEL_COUNT> rgbaChannelNames; // trailing slots empty
+      std::array<std::string, MAX_CHANNEL_COUNT> channelNames; // trailing slots empty
       int alphaChannelIndex = -1;
     };
 
@@ -218,9 +218,9 @@ namespace gtl
         return a.suffix < b.suffix;
       });
 
-      for (size_t i = 0; i < layout.rgbaChannelNames.size() && i < channelDescs.size(); i++)
+      for (size_t i = 0; i < layout.channelNames.size() && i < channelDescs.size(); i++)
       {
-        layout.rgbaChannelNames[i] = channelDescs[i].name;
+        layout.channelNames[i] = channelDescs[i].name;
       }
 
       for (size_t i = 0; i < channelDescs.size(); i++)
@@ -236,27 +236,56 @@ namespace gtl
       return layout;
     }
 
-    void _WritePixel(ImgioImage* img, bool keepHdr, long h, long w, float r, float g, float b, float a)
+    uint32_t _FileChannelCount(const _ExrLayout& layout)
     {
-      const uint32_t bytesPerPixel = keepHdr ? 8 : 4;
-      const uint64_t offset = (w + h * img->width) * bytesPerPixel;
+      size_t fileChannelCount = 0;
 
-      if (keepHdr)
+      while (fileChannelCount < MAX_CHANNEL_COUNT && !layout.channelNames[fileChannelCount].empty())
       {
-        // copy 16 bit floats
-        half hr(r), hg(g), hb(b), ha(a);
-        memcpy(&img->data[offset + 0], &hr, 2);
-        memcpy(&img->data[offset + 2], &hg, 2);
-        memcpy(&img->data[offset + 4], &hb, 2);
-        memcpy(&img->data[offset + 6], &ha, 2);
+        fileChannelCount++;
       }
-      else
+
+      return (uint32_t) fileChannelCount;
+    }
+
+    uint32_t _OutputChannelCount(const _ExrLayout& layout, bool greyscaleChannelToRgb)
+    {
+      uint32_t channelCount = std::max(_FileChannelCount(layout), 1u);
+
+      // Mirror OIIO's gray_to_rgb handling (TextureSystem::fill_gray_channels): a single
+      // channel is replicated to RGB, and a two-channel image whose second channel is alpha
+      // is turned into RRRA.
+      if (greyscaleChannelToRgb)
       {
-        // convert to bytes
-        img->data[offset + 0] = _FloatToByte(r);
-        img->data[offset + 1] = _FloatToByte(g);
-        img->data[offset + 2] = _FloatToByte(b);
-        img->data[offset + 3] = _FloatToByte(a);
+        if (channelCount == 1)
+        {
+          channelCount = 3;
+        }
+        else if (channelCount == 2 && layout.alphaChannelIndex == 1)
+        {
+          channelCount = 4;
+        }
+      }
+
+      return channelCount;
+    }
+
+    void _WritePixel(ImgioImage* img, bool keepHdr, uint32_t channelCount, long h, long w, const half* pixel)
+    {
+      uint32_t componentSize = keepHdr ? 2 : 1;
+      uint64_t offset = (w + h * img->width) * channelCount * componentSize;
+
+      for (uint32_t k = 0; k < channelCount; k++)
+      {
+        if (keepHdr)
+        {
+          half hk = pixel[k];
+          memcpy(&img->data[offset + k * 2], &hk, 2);
+        }
+        else
+        {
+          img->data[offset + k] = _FloatToByte((float) pixel[k]);
+        }
       }
     }
 
@@ -271,25 +300,21 @@ namespace gtl
       const Imath::Box2i& dw = layout.dataWindow;
       size_t pixelCount = size_t(width) * size_t(height);
 
-      std::vector<half> pixels(pixelCount * RGBA_CHANNEL_COUNT, half(0.0f));
+      uint32_t channelCount = _OutputChannelCount(layout, greyscaleChannelToRgb);
+      std::vector<half> pixels(pixelCount * channelCount, half(0.0f));
 
       // Channels are assigned contiguously from R onwards
-      size_t fileChannelCount = 0;
-      while (fileChannelCount < RGBA_CHANNEL_COUNT &&
-             !layout.rgbaChannelNames[fileChannelCount].empty())
-      {
-        fileChannelCount++;
-      }
+      uint32_t fileChannelCount = _FileChannelCount(layout);
 
-      const size_t xStride = RGBA_CHANNEL_COUNT * sizeof(half);
+      const size_t xStride = channelCount * sizeof(half);
       const size_t yStride = xStride * (size_t) width;
 
       if (fileChannelCount > 0)
       {
         Imf::FrameBuffer frameBuffer;
-        for (size_t slot = 0; slot < fileChannelCount; slot++)
+        for (uint32_t slot = 0; slot < fileChannelCount; slot++)
         {
-          const std::string& name = layout.rgbaChannelNames[slot];
+          const std::string& name = layout.channelNames[slot];
 
           char* base = (char*) pixels.data() + slot * sizeof(half);
           base -= (ptrdiff_t) dw.min.x * (ptrdiff_t) xStride;
@@ -301,38 +326,29 @@ namespace gtl
         file.readPixels(dw.min.y, dw.max.y);
       }
 
-      // Mirror OIIO's gray_to_rgb handling (TextureSystem::fill_gray_channels): a single
-      // channel is replicated to RGB, and a two-channel image whose second channel is alpha
-      // is turned into RRRA. Missing channels stay zero, and alpha defaults to one.
-      if (fileChannelCount < RGBA_CHANNEL_COUNT)
+      if (greyscaleChannelToRgb && channelCount != fileChannelCount)
       {
         for (size_t i = 0; i < pixelCount; i++)
         {
-          half* pixel = pixels.data() + i * RGBA_CHANNEL_COUNT;
+          half* pixel = pixels.data() + i * channelCount;
 
-          if (greyscaleChannelToRgb)
+          if (fileChannelCount == 1)
           {
-            if (fileChannelCount == 1)
-            {
-              pixel[1] = pixel[2] = pixel[0];
-            }
-            else if (fileChannelCount == 2 && layout.alphaChannelIndex == 1)
-            {
-              pixel[3] = pixel[1];
-              pixel[1] = pixel[2] = pixel[0];
-              continue;
-            }
+            pixel[1] = pixel[2] = pixel[0];
           }
-
-          pixel[3] = half(1.0f);
+          else if (fileChannelCount == 2 && layout.alphaChannelIndex == 1)
+          {
+            pixel[3] = pixel[1];
+            pixel[1] = pixel[2] = pixel[0];
+          }
         }
       }
 
       for (long h = 0; h < height; h++)
       for (long w = 0; w < width; w++)
       {
-        const half* pixel = pixels.data() + (((height - 1 - h) * width + w) * RGBA_CHANNEL_COUNT);
-        _WritePixel(img, keepHdr, h, w, (float) pixel[0], (float) pixel[1], (float) pixel[2], (float) pixel[3]);
+        const half* pixel = pixels.data() + (((height - 1 - h) * width + w) * channelCount);
+        _WritePixel(img, keepHdr, channelCount, h, w, pixel);
       }
     }
 
@@ -342,11 +358,13 @@ namespace gtl
       const _ExrLayout layout = _ReadLayout(data, size);
       const Imath::Box2i& dw = layout.dataWindow;
 
-      const uint32_t bytesPerPixel = keepHdr ? 8 : 4;
+      uint32_t channelCount = _OutputChannelCount(layout, greyscaleChannelToRgb);
+      uint32_t componentSize = keepHdr ? 2 : 1;
 
       img->width = (dw.max.x - dw.min.x + 1);
       img->height = (dw.max.y - dw.min.y + 1);
-      img->size = size_t(img->width) * size_t(img->height) * bytesPerPixel;
+      img->size = size_t(img->width) * size_t(img->height) * channelCount * componentSize;
+      img->channelCount = channelCount;
       img->data.resize(img->size);
       img->format = keepHdr ? ImgioFormat::Rgba16Float : ImgioFormat::Rgba8Unorm;
       img->colorSpace = ImgioColorSpace::Linear;
