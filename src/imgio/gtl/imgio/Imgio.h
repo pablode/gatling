@@ -20,20 +20,11 @@
 #include "Image.h"
 #include "ErrorCodes.h"
 
-#include <gtl/gb/Enum.h>
-
 namespace gtl
 {
-  enum class ImgioLoadFlags
-  {
-    None = 0,
-    KeepHdr = (1 << 0),
-    GreyscaleChannelToRgb = (1 << 1)
-  };
-  GB_DECLARE_ENUM_BITOPS(ImgioLoadFlags);
+  ImgioError ImgioLoadImage(const void* data, size_t size, ImgioImage* img);
 
-  ImgioError ImgioLoadImage(const void* data,
-                            size_t size,
-                            ImgioImage* img,
-                            ImgioLoadFlags flags = ImgioLoadFlags::None);
+  uint32_t ImgioGetFormatComponentSize(ImgioFormat format);
+
+  uint32_t ImgioGetFormatChannelCount(ImgioFormat format);
 }

@@ -27,7 +27,13 @@ namespace gtl
   enum class ImgioFormat
   {
     Unsupported,
+    R8Unorm,
+    Rg8Unorm,
+    Rgb8Unorm,
     Rgba8Unorm,
+    R16Float,
+    Rg16Float,
+    Rgb16Float,
     Rgba16Float,
     R32Float
   };
@@ -35,9 +41,9 @@ namespace gtl
   struct ImgioImage
   {
     ImgioFormat format = ImgioFormat::Rgba8Unorm;
-    uint32_t width;
-    uint32_t height;
-    size_t size;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    size_t size = 0;
     std::vector<uint8_t> data;
   };
 }

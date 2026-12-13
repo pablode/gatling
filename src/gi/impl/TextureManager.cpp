@@ -31,6 +31,7 @@
 #include <string.h>
 #include <inttypes.h>
 #include <charconv>
+#include <cmath>
 #include <cstdlib>
 #include <condition_variable>
 #include <deque>
@@ -50,10 +51,178 @@ namespace
   {
     switch (format)
     {
-    case ImgioFormat::Rgba8Unorm: return CgpuImageFormat::R8G8B8A8Unorm;
-    case ImgioFormat::Rgba16Float: return CgpuImageFormat::R16G16B16A16Sfloat;
-    case ImgioFormat::R32Float: return CgpuImageFormat::R32Sfloat;
-    default: return CgpuImageFormat::Undefined;
+    case ImgioFormat::R8Unorm:
+      return CgpuImageFormat::R8Unorm;
+    case ImgioFormat::Rg8Unorm:
+      return CgpuImageFormat::R8G8Unorm;
+    case ImgioFormat::Rgb8Unorm:
+    case ImgioFormat::Rgba8Unorm:
+      return CgpuImageFormat::R8G8B8A8Unorm;
+    case ImgioFormat::R16Float:
+    case ImgioFormat::Rg16Float:
+      return CgpuImageFormat::R16G16Sfloat;
+    case ImgioFormat::Rgb16Float:
+    case ImgioFormat::Rgba16Float:
+      return CgpuImageFormat::R16G16B16A16Sfloat;
+    case ImgioFormat::R32Float:
+      return CgpuImageFormat::R32Sfloat;
+    default:
+      return CgpuImageFormat::Undefined;
+    }
+  }
+
+  bool _IsHdrFormat(ImgioFormat format)
+  {
+    switch (format)
+    {
+    case ImgioFormat::R16Float:
+    case ImgioFormat::Rg16Float:
+    case ImgioFormat::Rgb16Float:
+    case ImgioFormat::Rgba16Float:
+      return true;
+    default:
+      return false;
+    }
+  }
+
+  ImgioFormat _HdrToLdrFormat(ImgioFormat format)
+  {
+    switch (format)
+    {
+    case ImgioFormat::R16Float:
+      return ImgioFormat::R8Unorm;
+    case ImgioFormat::Rg16Float:
+      return ImgioFormat::Rg8Unorm;
+    case ImgioFormat::Rgb16Float:
+      return ImgioFormat::Rgb8Unorm;
+    case ImgioFormat::Rgba16Float:
+      return ImgioFormat::Rgba8Unorm;
+    default:
+      GB_FATAL("invalid HDR image format");
+    }
+  }
+
+  float _HalfToFloat(uint16_t value)
+  {
+    uint32_t sign = uint32_t(value & 0x8000) << 16;
+    uint32_t exponent = (value >> 10) & 0x1F;
+    uint32_t mantissa = value & 0x3FF;
+
+    uint32_t bits;
+    if (exponent == 0)
+    {
+      if (mantissa == 0)
+      {
+        bits = sign;
+      }
+      else
+      {
+        exponent = 127 - 15 + 1;
+        while ((mantissa & 0x400) == 0)
+        {
+          mantissa <<= 1;
+          exponent--;
+        }
+        mantissa &= 0x3FF;
+        bits = sign | (exponent << 23) | (mantissa << 13);
+      }
+    }
+    else if (exponent == 31)
+    {
+      bits = sign | 0x7F800000u | (mantissa << 13);
+    }
+    else
+    {
+      bits = sign | ((exponent + (127 - 15)) << 23) | (mantissa << 13);
+    }
+
+    float result;
+    memcpy(&result, &bits, sizeof(float));
+    return result;
+  }
+
+  uint8_t _FloatToByte(float value)
+  {
+    value = std::min(std::max(0.0f, value), 1.0f);
+    return (uint8_t) std::floor(255.0f * value);
+  }
+
+  ImgioImage _LowerHdrToLdr(const ImgioImage& image)
+  {
+    ImgioImage result;
+    result.width = image.width;
+    result.height = image.height;
+    result.format = _HdrToLdrFormat(image.format);
+
+    size_t sampleCount = size_t(image.width) * image.height * ImgioGetFormatChannelCount(image.format);
+    result.size = sampleCount;
+    result.data.resize(result.size);
+
+    for (size_t i = 0; i < sampleCount; i++)
+    {
+      uint16_t halfValue;
+      memcpy(&halfValue, &image.data[i * sizeof(uint16_t)], sizeof(uint16_t));
+      result.data[i] = _FloatToByte(_HalfToFloat(halfValue));
+    }
+
+    return result;
+  }
+
+  // Formats with fewer channels than the GPU format requires are expanded. Missing
+  // channels default to zero, except for alpha, which defaults to one.
+  void _ExpandImageChannels(const ImgioImage& image, uint32_t targetChannelCount, bool expandGreyscale,
+                            std::vector<uint8_t>& data)
+  {
+    uint32_t componentSize = ImgioGetFormatComponentSize(image.format);
+    uint32_t srcChannelCount = ImgioGetFormatChannelCount(image.format);
+    size_t pixelCount = size_t(image.width) * image.height;
+
+    data.resize(pixelCount * targetChannelCount * componentSize, 0);
+
+    uint8_t defaultAlpha[2] = { 0xFF, 0x00 };
+    if (componentSize == 2)
+    {
+      defaultAlpha[0] = 0x00;
+      defaultAlpha[1] = 0x3C; // half(1.0)
+    }
+
+    for (size_t i = 0; i < pixelCount; i++)
+    {
+      const uint8_t* src = &image.data[i * srcChannelCount * componentSize];
+      uint8_t* dst = &data[i * targetChannelCount * componentSize];
+
+      for (uint32_t c = 0; c < targetChannelCount; c++)
+      {
+        uint32_t srcChannel = c;
+        bool hasSource = (c < srcChannelCount);
+
+        if (expandGreyscale)
+        {
+          if (c < 3)
+          {
+            srcChannel = 0;
+            hasSource = true;
+          }
+          else if (srcChannelCount == 2)
+          {
+            srcChannel = 1;
+            hasSource = true;
+          }
+          else
+          {
+            hasSource = false;
+          }
+        }
+
+        if (hasSource)
+        {
+          memcpy(&dst[c * componentSize], &src[srcChannel * componentSize], componentSize);
+        }
+        else if (c == 3)
+        {
+          memcpy(&dst[c * componentSize], defaultAlpha, componentSize);
+        }
+      }
     }
   }
 
@@ -66,7 +235,7 @@ namespace
       return;
     }
 
-    uint32_t bytesPerPixel = cgpuGetImageFormatBpp(_TranslateImageFormat(image.format));
+    uint32_t bytesPerPixel = ImgioGetFormatComponentSize(image.format) * ImgioGetFormatChannelCount(image.format);
     assert(image.data.size() == pixelCount * bytesPerPixel);
     size_t cmpSize = image.data.size() - bytesPerPixel;
 
@@ -85,7 +254,7 @@ namespace
     image.data.resize(bytesPerPixel);
   }
 
-  bool _ReadImage(const char* filePath, GiAssetReader& assetReader, ImgioImage* img, ImgioLoadFlags flags)
+  bool _ReadImage(const char* filePath, GiAssetReader& assetReader, ImgioImage* img)
   {
     GiAsset* asset = assetReader.open(filePath);
     if (!asset)
@@ -96,7 +265,7 @@ namespace
     size_t size = assetReader.size(asset);
     void* data = assetReader.data(asset);
 
-    bool loadResult = data && ImgioLoadImage(data, size, img, flags) == ImgioError::None;
+    bool loadResult = data && ImgioLoadImage(data, size, img) == ImgioError::None;
 
     assetReader.close(asset);
 
@@ -106,20 +275,6 @@ namespace
     }
 
     return loadResult;
-  }
-
-  ImgioLoadFlags _MakeLoadFlags(bool keepHdr, bool greyscaleChannelToRgb)
-  {
-    ImgioLoadFlags flags = ImgioLoadFlags::None;
-    if (keepHdr)
-    {
-      flags |= ImgioLoadFlags::KeepHdr;
-    }
-    if (greyscaleChannelToRgb)
-    {
-      flags |= ImgioLoadFlags::GreyscaleChannelToRgb;
-    }
-    return flags;
   }
 
   enum class UvTileMode
@@ -354,6 +509,52 @@ namespace
 
 namespace gtl
 {
+  GiTextureManager::ImageUploadInfo GiTextureManager::prepareImageUpload(const ImgioImage& imageData, bool keepHdr)
+  {
+    ImgioImage loweredImage;
+    const ImgioImage* image = &imageData;
+
+    if (!keepHdr && _IsHdrFormat(imageData.format))
+    {
+      loweredImage = _LowerHdrToLdr(imageData);
+      image = &loweredImage;
+    }
+
+    uint32_t componentSize = ImgioGetFormatComponentSize(image->format);
+    uint32_t channelCount = ImgioGetFormatChannelCount(image->format);
+    bool expandGreyscale = m_greyscaleChannelToRgb &&
+                           (image->format == ImgioFormat::R8Unorm ||
+                            image->format == ImgioFormat::R16Float ||
+                            imageData.format == ImgioFormat::Rg8Unorm);
+
+    ImageUploadInfo uploadInfo;
+    uint32_t targetChannelCount;
+
+    if (expandGreyscale)
+    {
+      uploadInfo.format = (componentSize == 1) ? CgpuImageFormat::R8G8B8A8Unorm
+                                               : CgpuImageFormat::R16G16B16A16Sfloat;
+      targetChannelCount = 4;
+    }
+    else
+    {
+      uploadInfo.format = _TranslateImageFormat(image->format);
+      targetChannelCount = cgpuGetImageFormatBpp(uploadInfo.format) / componentSize;
+    }
+
+    uploadInfo.width = image->width;
+    uploadInfo.height = image->height;
+    uploadInfo.size = imageData.size;
+
+    if (image != &imageData || targetChannelCount > channelCount || expandGreyscale)
+    {
+      _ExpandImageChannels(*image, targetChannelCount, expandGreyscale, uploadInfo.preparedData);
+      uploadInfo.size = uploadInfo.preparedData.size();
+    }
+
+    return uploadInfo;
+  }
+
   GiTextureManager::GiTextureManager(CgpuContext* ctx, GiAssetReader& assetReader, GgpuStager& stager,
                                      GgpuDeleteQueue& deleteQueue, GbThreadPool& threadPool)
     : m_ctx(ctx)
@@ -435,33 +636,35 @@ namespace gtl
       }
     }
 
-    ImgioLoadFlags loadFlags = _MakeLoadFlags(keepHdr, m_greyscaleChannelToRgb);
-
     ImgioImage imageData;
-    if (!_ReadImage(filePath, m_assetReader, &imageData, loadFlags) || imageData.format == ImgioFormat::Unsupported)
+    if (!_ReadImage(filePath, m_assetReader, &imageData) || imageData.format == ImgioFormat::Unsupported)
     {
       return nullptr;
     }
 
     GB_LOG("read image \"{}\" ({:.2f} MiB)", filePath, imageData.size * BYTES_TO_MIB);
 
-    return createImage(filePath, imageData, destroyImmediately);
+    ImageUploadInfo uploadInfo = prepareImageUpload(imageData, keepHdr);
+
+    return createImage(filePath, imageData, uploadInfo, destroyImmediately);
   }
 
   GiImagePtr GiTextureManager::createImage(const char* filePath, const ImgioImage& imageData,
-                                           bool destroyImmediately)
+                                           const ImageUploadInfo& uploadInfo, bool destroyImmediately)
   {
+    const uint8_t* imageBytes = uploadInfo.preparedData.empty() ? imageData.data.data() : uploadInfo.preparedData.data();
+
     CgpuImageCreateInfo createInfo = {
-      .width = imageData.width,
-      .height = imageData.height,
-      .format = _TranslateImageFormat(imageData.format),
+      .width = uploadInfo.width,
+      .height = uploadInfo.height,
+      .format = uploadInfo.format,
       .debugName = filePath
     };
 
     GiImagePtr image = makeImagePtr(destroyImmediately);
 
     bool creationSuccessful = cgpuCreateImage(m_ctx, createInfo, image.get()) &&
-                              m_stager.stageToImage(imageData.data.data(), imageData.size, *image, imageData.width, imageData.height, 1, cgpuGetImageFormatBpp(createInfo.format));
+                              m_stager.stageToImage(imageBytes, uploadInfo.size, *image, uploadInfo.width, uploadInfo.height, 1, cgpuGetImageFormatBpp(createInfo.format));
 
     if (!creationSuccessful)
     {
@@ -523,6 +726,7 @@ namespace gtl
     {
       std::string path;
       ImgioImage imageData;
+      ImageUploadInfo uploadInfo;
     };
 
     std::vector<ResourceLoadInfo> loadInfos(texCount);
@@ -619,7 +823,6 @@ namespace gtl
     }
 
     // Load images in parallel.
-    const ImgioLoadFlags loadFlags = _MakeLoadFlags(false, m_greyscaleChannelToRgb);
     std::mutex readyMutex;
     std::condition_variable readyCv;
     std::deque<uint32_t> readyIndices;
@@ -632,12 +835,13 @@ namespace gtl
       m_threadPool.submit([&, i]() {
         LoadRequest& request = loadRequests[i];
 
-        bool success = _ReadImage(request.path.c_str(), m_assetReader, &request.imageData, loadFlags) &&
+        bool success = _ReadImage(request.path.c_str(), m_assetReader, &request.imageData) &&
                        request.imageData.format != ImgioFormat::Unsupported;
 
         if (success)
         {
           GB_LOG("read image \"{}\" ({:.2f} MiB)", request.path, request.imageData.size * BYTES_TO_MIB);
+          request.uploadInfo = prepareImageUpload(request.imageData, false);
         }
         else
         {
@@ -679,8 +883,9 @@ namespace gtl
       readyCv.notify_all(); // wake workers waiting for a free ready slot.
 
       LoadRequest& request = loadRequests[i];
-      requestImages[i] = createImage(request.path.c_str(), request.imageData, false);
+      requestImages[i] = createImage(request.path.c_str(), request.imageData, request.uploadInfo, false);
       request.imageData = {};
+      request.uploadInfo = {};
     }
 
     // Resolve images that were already in the cache.

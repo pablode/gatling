@@ -23,15 +23,55 @@
 #include "TiffDecoder.h"
 #include "TgaDecoder.h"
 
-#include <stdlib.h>
+#include <gtl/gb/Log.h>
 
 namespace gtl
 {
-  ImgioError ImgioLoadImage(const void* data, size_t size, ImgioImage* img, ImgioLoadFlags flags)
+  uint32_t ImgioGetFormatComponentSize(ImgioFormat format)
   {
-    bool keepHdr = (flags & ImgioLoadFlags::KeepHdr) != ImgioLoadFlags::None;
-    bool greyscaleChannelToRgb = (flags & ImgioLoadFlags::GreyscaleChannelToRgb) != ImgioLoadFlags::None;
+    switch (format)
+    {
+    case ImgioFormat::R8Unorm:
+    case ImgioFormat::Rg8Unorm:
+    case ImgioFormat::Rgb8Unorm:
+    case ImgioFormat::Rgba8Unorm:
+      return 1;
+    case ImgioFormat::R16Float:
+    case ImgioFormat::Rg16Float:
+    case ImgioFormat::Rgb16Float:
+    case ImgioFormat::Rgba16Float:
+      return 2;
+    case ImgioFormat::R32Float:
+      return 4;
+    default:
+      GB_FATAL("image format without component size");
+    }
+  }
 
+  uint32_t ImgioGetFormatChannelCount(ImgioFormat format)
+  {
+    switch (format)
+    {
+    case ImgioFormat::R8Unorm:
+    case ImgioFormat::R16Float:
+    case ImgioFormat::R32Float:
+      return 1;
+    case ImgioFormat::Rg8Unorm:
+    case ImgioFormat::Rg16Float:
+      return 2;
+    case ImgioFormat::Rgb8Unorm:
+    case ImgioFormat::Rgb16Float:
+      return 3;
+    case ImgioFormat::Rgba8Unorm:
+    case ImgioFormat::Rgba16Float:
+      return 4;
+    default:
+      GB_FATAL("image format without channel count");
+    }
+  }
+
+  ImgioError ImgioLoadImage(const void* data, size_t size, ImgioImage* img)
+  {
     ImgioError r = ImgioPngDecoder::decode(size, data, img);
 
     if (r == ImgioError::UnsupportedEncoding)
@@ -41,12 +81,12 @@ namespace gtl
 
     if (r == ImgioError::UnsupportedEncoding)
     {
-      r = ImgioExrDecoder::decode(size, data, img, keepHdr, greyscaleChannelToRgb);
+      r = ImgioExrDecoder::decode(size, data, img);
     }
 
     if (r == ImgioError::UnsupportedEncoding)
     {
-      r = ImgioHdrDecoder::decode(size, data, img, keepHdr);
+      r = ImgioHdrDecoder::decode(size, data, img);
     }
 
     if (r == ImgioError::UnsupportedEncoding)

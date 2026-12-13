@@ -64,12 +64,23 @@ namespace gtl
                                  std::vector<GiTextureResource>& resources);
 
   private:
+    struct ImageUploadInfo
+    {
+      CgpuImageFormat format = CgpuImageFormat::Undefined;
+      uint32_t width = 0;
+      uint32_t height = 0;
+      size_t size = 0;
+      std::vector<uint8_t> preparedData;
+    };
+
     GiImagePtr makeImagePtr(bool destroyImmediately = false);
 
     GiImagePtr getFallbackImage();
 
+    ImageUploadInfo prepareImageUpload(const ImgioImage& imageData, bool keepHdr);
+
     GiImagePtr createImage(const char* filePath, const ImgioImage& imageData,
-                           bool destroyImmediately);
+                           const ImageUploadInfo& uploadInfo, bool destroyImmediately);
 
   private:
     CgpuContext* m_ctx;

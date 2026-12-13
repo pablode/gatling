@@ -25,14 +25,11 @@
 #define STBI_ONLY_HDR
 #include <stb_image.h>
 
-#include <algorithm>
-#include <float.h>
 #include <half.h>
-#include <limits.h>
 
 namespace gtl
 {
-  ImgioError ImgioHdrDecoder::decode(size_t size, const void* data, ImgioImage* img, bool keepHdr)
+  ImgioError ImgioHdrDecoder::decode(size_t size, const void* data, ImgioImage* img)
   {
     if (!stbi_is_hdr_from_memory((const stbi_uc*) data, (int) size))
     {
@@ -52,34 +49,17 @@ namespace gtl
 
     img->width = (uint32_t) width;
     img->height = (uint32_t) height;
-
-    uint32_t bytesPerPixel = keepHdr ? 8 : 4;
-
-    img->size = size_t(img->width) * img->height * bytesPerPixel;
-    img->data.resize(img->size, 0);
-    img->format = keepHdr ? ImgioFormat::Rgba16Float : ImgioFormat::Rgba8Unorm;
+    img->format = ImgioFormat::Rgba16Float;
+    img->size = size_t(img->width) * img->height * 4 * sizeof(half);
+    img->data.resize(img->size);
 
     const float* floatDataIn = (const float*) hdrData;
-    uint8_t* byteDataOut = &img->data[0];
-    half* halfDataOut = (half*) &img->data[0];
+    half* halfDataOut = (half*) img->data.data();
 
-    for (uint32_t i = 0; i < img->width; i++)
-    for (uint32_t j = 0; j < img->height; j++)
+    size_t sampleCount = img->size / sizeof(half);
+    for (size_t i = 0; i < sampleCount; i++)
     {
-      uint32_t idx = (i + j * img->width) * 4;
-
-      for (uint32_t k = 0; k < 4; k++)
-      {
-        if (keepHdr)
-        {
-          halfDataOut[idx + k] = half(floatDataIn[idx + k]);
-        }
-        else
-        {
-          float value = std::min(std::max(0.0f, floatDataIn[idx + k]), 1.0f);
-          byteDataOut[idx + k] = uint8_t(value * 255.0f);
-        }
-      }
+      halfDataOut[i] = half(floatDataIn[i]);
     }
 
     stbi_image_free(hdrData);

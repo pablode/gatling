@@ -31,7 +31,6 @@
 #include <array>
 #include <assert.h>
 #include <cctype>
-#include <cmath>
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -40,7 +39,6 @@
 
 namespace
 {
-  constexpr size_t RGBA_CHANNEL_COUNT = 4;
   constexpr int NO_SPECIAL_INDEX = 10000;
 
   class _MemStream : public Imf::IStream
@@ -81,12 +79,6 @@ namespace
       m_pos = pos;
     }
   };
-
-  uint8_t _FloatToByte(float value)
-  {
-    value = std::min(std::max(0.0f, value), 1.0f);
-    return (uint8_t) std::floor(255.0f * value);
-  }
 
   bool _EqualsIgnoreCase(std::string_view a, std::string_view b)
   {
@@ -156,8 +148,7 @@ namespace gtl
     struct _ExrLayout
     {
       Imath::Box2i dataWindow;
-      std::array<std::string, RGBA_CHANNEL_COUNT> rgbaChannelNames; // trailing slots empty
-      int alphaChannelIndex = -1;
+      std::array<std::string, 4> channelNames; // trailing slots empty
     };
 
     _ExrLayout _ReadLayout(const char* data, size_t size)
@@ -218,144 +209,81 @@ namespace gtl
         return a.suffix < b.suffix;
       });
 
-      for (size_t i = 0; i < layout.rgbaChannelNames.size() && i < channelDescs.size(); i++)
+      for (size_t i = 0; i < layout.channelNames.size() && i < channelDescs.size(); i++)
       {
-        layout.rgbaChannelNames[i] = channelDescs[i].name;
-      }
-
-      for (size_t i = 0; i < channelDescs.size(); i++)
-      {
-        const std::string& suffix = channelDescs[i].suffix;
-        if (_EqualsIgnoreCase(suffix, "A") || _EqualsIgnoreCase(suffix, "Alpha"))
-        {
-          layout.alphaChannelIndex = (int) i;
-          break;
-        }
+        layout.channelNames[i] = channelDescs[i].name;
       }
 
       return layout;
     }
 
-    void _WritePixel(ImgioImage* img, bool keepHdr, long h, long w, float r, float g, float b, float a)
+    uint32_t _FileChannelCount(const _ExrLayout& layout)
     {
-      const uint32_t bytesPerPixel = keepHdr ? 8 : 4;
-      const uint64_t offset = (w + h * img->width) * bytesPerPixel;
-
-      if (keepHdr)
-      {
-        // copy 16 bit floats
-        half hr(r), hg(g), hb(b), ha(a);
-        memcpy(&img->data[offset + 0], &hr, 2);
-        memcpy(&img->data[offset + 2], &hg, 2);
-        memcpy(&img->data[offset + 4], &hb, 2);
-        memcpy(&img->data[offset + 6], &ha, 2);
-      }
-      else
-      {
-        // convert to bytes
-        img->data[offset + 0] = _FloatToByte(r);
-        img->data[offset + 1] = _FloatToByte(g);
-        img->data[offset + 2] = _FloatToByte(b);
-        img->data[offset + 3] = _FloatToByte(a);
-      }
-    }
-
-    void _DecodeRgba(const char* data, size_t size, const _ExrLayout& layout, ImgioImage* img,
-                     bool keepHdr, bool greyscaleChannelToRgb)
-    {
-      _MemStream stream(data, size);
-      Imf::InputFile file(stream);
-
-      const long width = (long) img->width;
-      const long height = (long) img->height;
-      const Imath::Box2i& dw = layout.dataWindow;
-      size_t pixelCount = size_t(width) * size_t(height);
-
-      std::vector<half> pixels(pixelCount * RGBA_CHANNEL_COUNT, half(0.0f));
-
-      // Channels are assigned contiguously from R onwards
       size_t fileChannelCount = 0;
-      while (fileChannelCount < RGBA_CHANNEL_COUNT &&
-             !layout.rgbaChannelNames[fileChannelCount].empty())
+
+      while (fileChannelCount < 4 && !layout.channelNames[fileChannelCount].empty())
       {
         fileChannelCount++;
       }
 
-      const size_t xStride = RGBA_CHANNEL_COUNT * sizeof(half);
-      const size_t yStride = xStride * (size_t) width;
-
-      if (fileChannelCount > 0)
-      {
-        Imf::FrameBuffer frameBuffer;
-        for (size_t slot = 0; slot < fileChannelCount; slot++)
-        {
-          const std::string& name = layout.rgbaChannelNames[slot];
-
-          char* base = (char*) pixels.data() + slot * sizeof(half);
-          base -= (ptrdiff_t) dw.min.x * (ptrdiff_t) xStride;
-          base -= (ptrdiff_t) dw.min.y * (ptrdiff_t) yStride;
-
-          frameBuffer.insert(name.c_str(), Imf::Slice(Imf::HALF, base, xStride, yStride));
-        }
-        file.setFrameBuffer(frameBuffer);
-        file.readPixels(dw.min.y, dw.max.y);
-      }
-
-      // Mirror OIIO's gray_to_rgb handling (TextureSystem::fill_gray_channels): a single
-      // channel is replicated to RGB, and a two-channel image whose second channel is alpha
-      // is turned into RRRA. Missing channels stay zero, and alpha defaults to one.
-      if (fileChannelCount < RGBA_CHANNEL_COUNT)
-      {
-        for (size_t i = 0; i < pixelCount; i++)
-        {
-          half* pixel = pixels.data() + i * RGBA_CHANNEL_COUNT;
-
-          if (greyscaleChannelToRgb)
-          {
-            if (fileChannelCount == 1)
-            {
-              pixel[1] = pixel[2] = pixel[0];
-            }
-            else if (fileChannelCount == 2 && layout.alphaChannelIndex == 1)
-            {
-              pixel[3] = pixel[1];
-              pixel[1] = pixel[2] = pixel[0];
-              continue;
-            }
-          }
-
-          pixel[3] = half(1.0f);
-        }
-      }
-
-      for (long h = 0; h < height; h++)
-      for (long w = 0; w < width; w++)
-      {
-        const half* pixel = pixels.data() + (((height - 1 - h) * width + w) * RGBA_CHANNEL_COUNT);
-        _WritePixel(img, keepHdr, h, w, (float) pixel[0], (float) pixel[1], (float) pixel[2], (float) pixel[3]);
-      }
+      return (uint32_t) fileChannelCount;
     }
 
-    void _DecodeExr(const char* data, size_t size, ImgioImage* img, bool keepHdr,
-                    bool greyscaleChannelToRgb)
+    void _DecodeExr(const char* data, size_t size, ImgioImage* img)
     {
       const _ExrLayout layout = _ReadLayout(data, size);
       const Imath::Box2i& dw = layout.dataWindow;
 
-      const uint32_t bytesPerPixel = keepHdr ? 8 : 4;
+      uint32_t fileChannelCount = _FileChannelCount(layout);
+      uint32_t channelCount = std::max(fileChannelCount, 1u);
+
+      switch (channelCount)
+      {
+      case 1:
+        img->format = ImgioFormat::R16Float;
+        break;
+      case 2:
+        img->format = ImgioFormat::Rg16Float;
+        break;
+      case 3:
+        img->format = ImgioFormat::Rgb16Float;
+        break;
+      default:
+        img->format = ImgioFormat::Rgba16Float;
+        break;
+      }
 
       img->width = (dw.max.x - dw.min.x + 1);
       img->height = (dw.max.y - dw.min.y + 1);
-      img->size = size_t(img->width) * size_t(img->height) * bytesPerPixel;
-      img->data.resize(img->size);
-      img->format = keepHdr ? ImgioFormat::Rgba16Float : ImgioFormat::Rgba8Unorm;
 
-      _DecodeRgba(data, size, layout, img, keepHdr, greyscaleChannelToRgb);
+      const size_t xStride = channelCount * sizeof(half);
+      img->size = size_t(img->width) * size_t(img->height) * xStride;
+      img->data.resize(img->size);
+
+      if (fileChannelCount > 0)
+      {
+        _MemStream stream(data, size);
+        Imf::InputFile file(stream);
+
+        const ptrdiff_t yStride = -(ptrdiff_t) (xStride * size_t(img->width));
+        const ptrdiff_t baseOffset = (ptrdiff_t(dw.max.y) * ptrdiff_t(img->width) - ptrdiff_t(dw.min.x)) * ptrdiff_t(xStride);
+
+        Imf::FrameBuffer frameBuffer;
+        for (uint32_t slot = 0; slot < fileChannelCount; slot++)
+        {
+          const std::string& name = layout.channelNames[slot];
+
+          char* base = (char*) img->data.data() + slot * sizeof(half) + baseOffset;
+          frameBuffer.insert(name.c_str(), Imf::Slice(Imf::HALF, base, xStride, (size_t) yStride));
+        }
+
+        file.setFrameBuffer(frameBuffer);
+        file.readPixels(dw.min.y, dw.max.y);
+      }
     }
   }
 
-  ImgioError ImgioExrDecoder::decode(size_t size, const void* data, ImgioImage* img,
-                                     bool keepHdr, bool greyscaleChannelToRgb)
+  ImgioError ImgioExrDecoder::decode(size_t size, const void* data, ImgioImage* img)
   {
     // Do the signature check manually because we can't detect a mismatch based on the exception-based API.
     if (size < 4)
@@ -371,7 +299,7 @@ namespace gtl
 
     try
     {
-      _DecodeExr(static_cast<const char*>(data), size, img, keepHdr, greyscaleChannelToRgb);
+      _DecodeExr(static_cast<const char*>(data), size, img);
     }
     catch (const std::exception&)
     {
