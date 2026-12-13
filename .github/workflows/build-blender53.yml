@@ -45,7 +45,7 @@ jobs:
       run: |
         curl "https://github.com/NVIDIA/MDL-SDK/releases/download/2026.0.0/MDL-SDK-2026.0.0-391700.996-nt-x86-64.zip" -L --progress-bar -o MDL_SDK.zip
         mkdir -p MDL-SDK
-        unzip MDL_SDK.zip -d MDL-SDK
+        7z x MDL_SDK.zip -oMDL-SDK -y
         mv MDL-SDK/*/* MDL-SDK/.
 
     - name: Generate build system files using CMake

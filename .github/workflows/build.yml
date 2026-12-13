@@ -122,7 +122,7 @@ jobs:
       run: |
         curl ${{ inputs.mdl-download-url }} -L --progress-bar -o MDL_SDK.zip
         mkdir -p MDL-SDK
-        unzip MDL_SDK.zip -d MDL-SDK
+        7z x MDL_SDK.zip -oMDL-SDK -y
         mv MDL-SDK/*/* MDL-SDK/.
 
     - name: Install NASM
