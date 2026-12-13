@@ -876,6 +876,8 @@ void _PatchDefaultGeomprops(mx::DocumentPtr document)
 
     node->setNodeDefString(newNodeDef);
     node->setCategory(newCategory);
+
+    GB_DEBUG("replaced geompropvalue {}:{} -> {} node", node->getNamePath(), geomprop, newCategory);
   }
 }
 
@@ -919,6 +921,8 @@ void _PatchGeompropPrimvarPrefix(mx::DocumentPtr document)
     {
       std::string newGeomprop = geomprop.substr(PRIMVAR_PREFIX.length());
       input->setValue(newGeomprop);
+
+      GB_DEBUG("stripped \"primvar:\" prefix of {}:{}", node->getNamePath(), geomprop);
     }
   }
 }
