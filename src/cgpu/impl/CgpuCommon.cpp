@@ -35,6 +35,8 @@ namespace gtl
       return 4;
     case CgpuImageFormat::R16G16B16A16Sfloat:
       return 8;
+    case CgpuImageFormat::R32G32B32A32Sfloat:
+      return 16;
     case CgpuImageFormat::Bc7Unorm:
     case CgpuImageFormat::Bc7UnormSrgb:
       return 16;

@@ -104,6 +104,7 @@ namespace gtl
     CgpuImageFormat::R16G16Sfloat,
     CgpuImageFormat::R16G16B16A16Sfloat,
     CgpuImageFormat::R32Sfloat,
+    CgpuImageFormat::R32G32B32A32Sfloat,
     CgpuImageFormat::Bc7Unorm,
     CgpuImageFormat::Bc7UnormSrgb
   };

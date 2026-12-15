@@ -31,11 +31,18 @@ namespace gtl
   class McRuntime;
   struct McMdlMaterial;
 
+  enum class McTextureFormat
+  {
+    Rgba8Unorm,
+    R32Sfloat,
+    R32G32B32A32Sfloat
+  };
+
   struct McTextureDescription
   {
     uint32_t binding;
     bool is3dImage;
-    bool isFloat;
+    McTextureFormat format;
     uint32_t width;
     uint32_t height;
     uint32_t depth;

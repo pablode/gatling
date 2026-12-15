@@ -73,6 +73,7 @@ namespace gtl
     R16G16Sfloat = 83,
     R16G16B16A16Sfloat = 97,
     R32Sfloat = 100,
+    R32G32B32A32Sfloat = 109,
     Bc7Unorm = 145,
     Bc7UnormSrgb = 146
   };

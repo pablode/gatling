@@ -65,6 +65,7 @@ namespace
     case CgpuImageFormat::R16G16Sfloat: return "R16G16Sfloat";
     case CgpuImageFormat::R16G16B16A16Sfloat: return "R16G16B16A16Sfloat";
     case CgpuImageFormat::R32Sfloat: return "R32Sfloat";
+    case CgpuImageFormat::R32G32B32A32Sfloat: return "R32G32B32A32Sfloat";
     case CgpuImageFormat::Bc7Unorm: return "BC7_UNORM";
     case CgpuImageFormat::Bc7UnormSrgb: return "BC7_UNORM_SRGB";
     default: return "Undefined";
@@ -128,6 +129,17 @@ namespace
       return CgpuImageFormat::R32Sfloat;
     default:
       return CgpuImageFormat::Undefined;
+    }
+  }
+
+  CgpuImageFormat _TranslateTextureFormat(McTextureFormat format)
+  {
+    switch (format)
+    {
+    case McTextureFormat::Rgba8Unorm: return CgpuImageFormat::R8G8B8A8Unorm;
+    case McTextureFormat::R32Sfloat: return CgpuImageFormat::R32Sfloat;
+    case McTextureFormat::R32G32B32A32Sfloat: return CgpuImageFormat::R32G32B32A32Sfloat;
+    default: return CgpuImageFormat::Undefined;
     }
   }
 
@@ -1057,7 +1069,7 @@ namespace gtl
       {
         CgpuImageCreateInfo createInfo;
         createInfo.is3d = textureResource.is3dImage;
-        createInfo.format = textureResource.isFloat ? CgpuImageFormat::R32Sfloat : CgpuImageFormat::R8G8B8A8Unorm;
+        createInfo.format = _TranslateTextureFormat(textureResource.format);
 
         const std::vector<uint8_t>& payload = textureResource.data;
         uint64_t payloadSize = payload.size();
@@ -1091,7 +1103,7 @@ namespace gtl
         createInfo.debugName = "[Payload texture]";
 
         if (!cgpuCreateImage(m_ctx, createInfo, image.get()) ||
-            !m_stager.stageToImage(payload.data(), payloadSize, *image, createInfo.width, createInfo.height, createInfo.depth))
+            !m_stager.stageToImage(payload.data(), payloadSize, *image, createInfo.width, createInfo.height, createInfo.depth, cgpuGetImageFormatBpp(createInfo.format)))
         {
           return false;
         }

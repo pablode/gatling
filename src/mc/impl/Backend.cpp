@@ -200,7 +200,7 @@ namespace gtl
         McTextureDescription textureResource = {
           .binding = uint32_t(i - 1),
           .is3dImage = false,
-          .isFloat = false,
+          .format = McTextureFormat::Rgba8Unorm,
           .width = 1,
           .height = 1,
           .depth = 1,
@@ -252,7 +252,9 @@ namespace gtl
         }
         case mi::neuraylib::ITarget_code::Texture_shape_bsdf_data: {
           mi::Size width, height, depth;
+#if MI_NEURAYLIB_API_VERSION >= 56
           const char* pixelType;
+#endif
           const mi::Float32* dataPtr = targetCode->get_texture_df_data(i, width, height, depth
 #if MI_NEURAYLIB_API_VERSION >= 56
             , pixelType
@@ -260,16 +262,48 @@ namespace gtl
           );
           assert(dataPtr);
 
+          uint64_t texelCount = uint64_t(width) * height * depth;
+          McTextureFormat format;
+          std::vector<uint8_t> data;
+
+#if MI_NEURAYLIB_API_VERSION >= 56
+          if (pixelType && strcmp(pixelType, "Float32<3>") == 0)
+          {
+            format = McTextureFormat::R32G32B32A32Sfloat;
+            data.resize(texelCount * 4 * sizeof(mi::Float32));
+            mi::Float32* dst = reinterpret_cast<mi::Float32*>(&data[0]);
+            for (uint64_t t = 0; t < texelCount; t++)
+            {
+              dst[t * 4 + 0] = dataPtr[t * 3 + 0];
+              dst[t * 4 + 1] = dataPtr[t * 3 + 1];
+              dst[t * 4 + 2] = dataPtr[t * 3 + 2];
+              dst[t * 4 + 3] = 1.0f;
+            }
+          }
+          else if (pixelType && strcmp(pixelType, "Float32") == 0)
+          {
+            format = McTextureFormat::R32Sfloat;
+            data.resize(texelCount * sizeof(mi::Float32));
+            memcpy(&data[0], dataPtr, data.size());
+          }
+          else
+          {
+            std::string errorMsg = GB_FMT("unsupported DF data pixel type '{}'", pixelType ? pixelType : "");
+            m_logger->message(mi::base::MESSAGE_SEVERITY_ERROR, errorMsg.c_str());
+            break;
+          }
+#else
+          format = McTextureFormat::R32Sfloat;
+          data.resize(texelCount * sizeof(mi::Float32));
+          memcpy(&data[0], dataPtr, data.size());
+#endif
+
           textureResource.is3dImage = true;
-          textureResource.isFloat = true;
+          textureResource.format = format;
           textureResource.width = (uint32_t) width;
           textureResource.height = (uint32_t) height;
           textureResource.depth = (uint32_t) depth;
-
-          uint64_t size = width * height * depth * sizeof(mi::Float32);
-          std::vector<uint8_t>& data = textureResource.data;
-          data.resize(size);
-          memcpy(&data[0], dataPtr, data.size());
+          textureResource.data = std::move(data);
           break;
         }
         case mi::neuraylib::ITarget_code::Texture_shape_3d:
