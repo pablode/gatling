@@ -37,6 +37,8 @@ namespace
   using namespace gtl;
 
   const static char* MDL_OPTION_ERROR = "error setting option";
+  const static char* MDL_SRGB_COLOR_SPACE = "::color_space::cs_srgb_rec709";
+  const static char* MDL_LINEAR_COLOR_SPACE = "::color_space::cs_lin_rec709";
 
   std::atomic_uint32_t s_idCounter(0);
 
@@ -116,6 +118,7 @@ namespace
                                                                    const mi::base::Handle<mi::neuraylib::IMdl_factory>& mdlFactory,
                                                                    const mi::base::Handle<mi::neuraylib::IType_factory>& tf,
                                                                    const mi::base::Handle<mi::neuraylib::IValue_factory>& vf,
+                                                                   [[maybe_unused]] const mi::base::Handle<mi::neuraylib::IImage_api>& imageApi,
                                                                    const McMaterialParameterValue& value)
   {
     const auto makeVecValue = [&tf, &vf](const GbVec4f& compVals, uint32_t compCount)
@@ -174,10 +177,18 @@ namespace
     {
       auto texInfo = std::get<GbTextureAsset>(value);
 
+#if MI_NEURAYLIB_API_VERSION >= 60
+      const char* colorSpaceName = texInfo.isSrgb ? MDL_SRGB_COLOR_SPACE : MDL_LINEAR_COLOR_SPACE;
+      mi::base::Handle<mi::neuraylib::IColor_space> colorSpace(imageApi->create_color_space(colorSpaceName));
+      mi::base::Handle<mi::neuraylib::IValue_texture> tex(mdlFactory->create_texture(
+        transaction.get(), texInfo.absPath.c_str(), mi::neuraylib::IType_texture::TS_2D, colorSpace.get(), nullptr, false, context
+      ));
+#else
       float gamma = texInfo.isSrgb ? 2.2f : 1.0f;
       mi::base::Handle<mi::neuraylib::IValue_texture> tex(mdlFactory->create_texture(
         transaction.get(), texInfo.absPath.c_str(), mi::neuraylib::IType_texture::TS_2D, gamma, nullptr, false, context
       ));
+#endif
 
       return mi::base::Handle<mi::neuraylib::IValue>(tex);
     }
@@ -198,6 +209,7 @@ namespace gtl
     m_transaction = runtime.getTransaction();
     m_config = runtime.getConfig();
     m_factory = runtime.getFactory();
+    m_imageApi = runtime.getImageApi();
     m_impExpApi = runtime.getImpExpApi();
   }
 
@@ -324,7 +336,7 @@ namespace gtl
 
       for (const auto& nameValuePair : params)
       {
-        mi::base::Handle<mi::neuraylib::IValue> value = _TranslateParameterValue(context, m_transaction, m_factory, tf, vf, nameValuePair.second);
+        mi::base::Handle<mi::neuraylib::IValue> value = _TranslateParameterValue(context, m_transaction, m_factory, tf, vf, m_imageApi, nameValuePair.second);
 
         if (!value)
         {

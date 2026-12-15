@@ -91,7 +91,11 @@ namespace gtl
     }
 
     // The built-in resolver contains a copy of the search paths, so it needs to be constructed after config setup
+#if MI_NEURAYLIB_API_VERSION >= 60
+    auto standardResolver = mi::base::Handle<mi::neuraylib::IMdl_entity_resolver>(m_config->get_builtin_entity_resolver());
+#else
     auto standardResolver = mi::base::Handle<mi::neuraylib::IMdl_entity_resolver>(m_config->get_entity_resolver());
+#endif
     m_entityResolver = mi::base::Handle<McMdlEntityResolver>(new McMdlEntityResolver(m_impExpApi, standardResolver));
     m_config->set_entity_resolver(m_entityResolver.get());
 
@@ -100,6 +104,7 @@ namespace gtl
     m_transaction = mi::base::Handle<mi::neuraylib::ITransaction>(scope->create_transaction());
 
     m_factory = mi::base::Handle<mi::neuraylib::IMdl_factory>(m_neuray->get_api_component<mi::neuraylib::IMdl_factory>());
+    m_imageApi = mi::base::Handle<mi::neuraylib::IImage_api>(m_neuray->get_api_component<mi::neuraylib::IImage_api>());
     m_impExpApi = mi::base::Handle<mi::neuraylib::IMdl_impexp_api>(m_neuray->get_api_component<mi::neuraylib::IMdl_impexp_api>());
     m_backendApi = mi::base::Handle<mi::neuraylib::IMdl_backend_api>(m_neuray->get_api_component<mi::neuraylib::IMdl_backend_api>());
     return true;
@@ -123,6 +128,11 @@ namespace gtl
   mi::base::Handle<mi::neuraylib::IMdl_factory> McMdlRuntime::getFactory()
   {
     return m_factory;
+  }
+
+  mi::base::Handle<mi::neuraylib::IImage_api> McMdlRuntime::getImageApi()
+  {
+    return m_imageApi;
   }
 
   mi::base::Handle<mi::neuraylib::IMdl_configuration> McMdlRuntime::getConfig()
