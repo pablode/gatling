@@ -31,6 +31,7 @@
 #include <string>
 #include <algorithm>
 
+#include <gtl/gb/File.h>
 #include <gtl/gb/Fmt.h>
 #include <gtl/gb/Log.h>
 #include <gtl/gb/LinearDataStore.h>
@@ -83,6 +84,12 @@ namespace gtl
 
   /* Internal structures */
 
+  struct CgpuIPipelineCache
+  {
+    MTL::BinaryArchive* binaryArchive = nullptr;
+    std::string         path;
+  };
+
   struct CgpuIDevice
   {
     MTL::Device*        device;
@@ -98,6 +105,8 @@ namespace gtl
 #ifndef NDEBUG
     MTL::LogState*       logState = nullptr;
 #endif
+
+    std::unique_ptr<CgpuIPipelineCache> pipelineCache;
   };
 
   struct CgpuIBuffer
@@ -238,9 +247,18 @@ namespace gtl
     return false;              \
   } while (false)
 
+  static std::string cgpuFormatNsError(const char* message, NS::Error* error)
+  {
+    if (!error)
+    {
+      return message;
+    }
+    return GB_FMT("{}: {} (code {})", message, error->localizedDescription()->utf8String(), error->code());
+  }
+
 #define CGPU_LOG_MTL_ERR(E) \
   do { if (E) {             \
-    GB_ERROR("{}:{}: {} (code {})", __FILE__, __LINE__, E->localizedDescription()->utf8String(), E->code()); \
+    GB_ERROR("{}:{}: {}", __FILE__, __LINE__, cgpuFormatNsError("Metal error", E)); \
     gbLogFlush();           \
   } } while (false)
 
@@ -399,9 +417,108 @@ namespace gtl
     return set;
   }
 
+  static NS::URL* cgpuCreateFileURL(const char* path)
+  {
+    NS::String* pathStr = NS::String::alloc()->init(path, NS::UTF8StringEncoding);
+    NS::URL* url = NS::URL::alloc()->initFileURLWithPath(pathStr);
+    pathStr->release();
+    return url;
+  }
+
+  static MTL::BinaryArchive* cgpuNewBinaryArchive(MTL::Device* device, const char* optionalPath = nullptr)
+  {
+    NS::URL* url = optionalPath ? cgpuCreateFileURL(optionalPath) : nullptr;
+
+    auto* descriptor = MTL::BinaryArchiveDescriptor::alloc()->init();
+    if (url)
+    {
+      descriptor->setUrl(url);
+    }
+
+    NS::Error* error = nullptr;
+    MTL::BinaryArchive* archive = device->newBinaryArchive(descriptor, &error);
+    if (!archive)
+    {
+      GB_WARN("{}", cgpuFormatNsError("failed to create binary archive", error));
+    }
+
+    if (url)
+    {
+      url->release();
+    }
+    descriptor->release();
+
+    return archive;
+  }
+
+  static std::unique_ptr<CgpuIPipelineCache> cgpuCreateIPipelineCache(MTL::Device* device, const char* path)
+  {
+    bool cacheExists = gbFileExists(path); // Metal only creates new cache for existing or nullptr
+
+    MTL::BinaryArchive* archive = nullptr;
+    if (cacheExists)
+    {
+      archive = cgpuNewBinaryArchive(device, path);
+    }
+
+    if (archive)
+    {
+      GB_DEBUG("pipeline cache loaded: {}", path);
+    }
+    else
+    {
+      archive = cgpuNewBinaryArchive(device);
+
+      if (archive)
+      {
+        GB_DEBUG("created new pipeline cache");
+      }
+      else
+      {
+        return nullptr;
+      }
+    }
+
+    auto pipelineCache = std::make_unique<CgpuIPipelineCache>();
+    pipelineCache->binaryArchive = archive;
+    pipelineCache->path = path;
+    return pipelineCache;
+  }
+
+  static void cgpuSavePipelineCache(CgpuIPipelineCache& pipelineCache)
+  {
+    const std::string& path = pipelineCache.path;
+    std::string tempPath = GB_FMT("{}.tmp", path);
+
+    NS::URL* url = cgpuCreateFileURL(tempPath.c_str());
+    CGPU_CHK_NP(url);
+
+    NS::Error* error = nullptr;
+    MTL::BinaryArchive* binaryArchive = pipelineCache.binaryArchive;
+
+    bool success = binaryArchive->serializeToURL(url, &error);
+
+    url->release();
+
+    if (!success)
+    {
+      GB_WARN("{}", cgpuFormatNsError("failed to save binary archive", error));
+      return;
+    }
+
+    success = gbFileRename(tempPath.c_str(), path.c_str());
+
+    if (success)
+    {
+      return;
+    }
+
+    GB_WARN("failed to rename pipeline cache");
+  }
+
   /* Implementation */
 
-  static bool cgpuCreateIDevice(CgpuIDevice* idevice)
+  static bool cgpuCreateIDevice(CgpuIDevice* idevice, const char* pipelineCachePath)
   {
     MTL::Device* mtlDevice = MTL::CreateSystemDefaultDevice();
     if (!mtlDevice)
@@ -527,6 +644,17 @@ namespace gtl
     commandBufferOptions->setLogState(logState);
 #endif
 
+    std::unique_ptr<CgpuIPipelineCache> pipelineCache;
+    if (pipelineCachePath)
+    {
+      pipelineCache = cgpuCreateIPipelineCache(mtlDevice, pipelineCachePath);
+
+      if (!pipelineCache)
+      {
+        GB_WARN("{}:{}: {}", __FILE__, __LINE__, "failed to create pipeline cache");
+      }
+    }
+
     idevice->compiler = compiler;
     idevice->device = mtlDevice;
     idevice->commandQueue = commandQueue;
@@ -537,12 +665,18 @@ namespace gtl
     idevice->uniqueShaderEntryPointCounter = 0;
     idevice->residencySet = residencySet;
     idevice->commandBufferOptions = commandBufferOptions;
+    idevice->pipelineCache = std::move(pipelineCache);
 
     return true;
   }
 
   static void cgpuDestroyIDevice(CgpuIDevice* idevice)
   {
+    std::unique_ptr<CgpuIPipelineCache>& pipelineCache = idevice->pipelineCache;
+    if (pipelineCache)
+    {
+      pipelineCache->binaryArchive->release();
+    }
     idevice->commandBufferOptions->release();
     idevice->residencySet->release();
 #ifndef NDEBUG
@@ -569,10 +703,10 @@ namespace gtl
     return spvc;
   }
 
-  CgpuContext* cgpuCreateContext(const char* appName)
+  CgpuContext* cgpuCreateContext(CgpuContextCreateInfo createInfo)
   {
     CgpuIDevice idevice;
-    if (!cgpuCreateIDevice(&idevice))
+    if (!cgpuCreateIDevice(&idevice, createInfo.pipelineCachePath))
     {
       return nullptr;
     }
@@ -602,7 +736,7 @@ namespace gtl
 #ifdef CGPU_MTL_CAPTURE_ENABLED
       .captureManager = captureManager,
 #endif
-      .idevice = idevice,
+      .idevice = std::move(idevice),
       .spvc = spvc,
       .threadPool = std::make_unique<GbThreadPool>(threadCount)
     };
@@ -617,6 +751,12 @@ namespace gtl
 #endif
 
     ctx->threadPool.reset(); // stop workers before tearing down resources they may use
+
+    CgpuIPipelineCache* pipelineCache = ctx->idevice.pipelineCache.get();
+    if (pipelineCache)
+    {
+      cgpuSavePipelineCache(*pipelineCache);
+    }
 
     cgpuDestroyIDevice(&ctx->idevice);
 
@@ -1028,10 +1168,29 @@ namespace gtl
     }
     descriptor->setComputeFunction(entryFun);
 
+    const CgpuIPipelineCache* pipelineCache = idevice->pipelineCache.get();
+    MTL::BinaryArchive* archive = pipelineCache ? pipelineCache->binaryArchive : nullptr;
+
+    NS::Array* binaryArchives = nullptr;
+    if (archive)
+    {
+      binaryArchives = NS::Array::alloc()->init((const NS::Object* const*) &archive, 1);
+      descriptor->setBinaryArchives(binaryArchives);
+    }
+
     MTL::PipelineOption pipelineOptions = MTL::PipelineOptionNone;
     MTL::ComputePipelineState* state = idevice->device->newComputePipelineState(descriptor, pipelineOptions, nullptr, &error);
     CGPU_CHK(state, error);
 
+    if (archive && !archive->addComputePipelineFunctions(descriptor, &error))
+    {
+      GB_WARN("{}", cgpuFormatNsError("failed to add pipeline to binary archive", error));
+    }
+
+    if (binaryArchives)
+    {
+      binaryArchives->release();
+    }
     descriptor->release();
     entryFun->release();
 

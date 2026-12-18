@@ -285,7 +285,7 @@ namespace
 
     void initialize(uint32_t stagerBufferSize = DEFAULT_BUFFER_SIZE, bool hasSharedMem = false)
     {
-      ctx = cgpuCreateContext("ggpu_test");
+      ctx = cgpuCreateContext({ .appName = "ggpu_test" });
       REQUIRE(ctx);
 
       stager = std::make_unique<GgpuStager>(ctx, hasSharedMem, stagerBufferSize);

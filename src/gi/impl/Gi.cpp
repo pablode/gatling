@@ -39,6 +39,7 @@
 #include <atomic>
 #include <optional>
 #include <mutex>
+#include <filesystem>
 #include <assert.h>
 
 #include <gtl/ggpu/Stager.h>
@@ -55,6 +56,7 @@
 #include <gtl/mc/Material.h>
 #include <gtl/mc/Frontend.h>
 #include <gtl/mc/Runtime.h>
+#include <gtl/gb/File.h>
 #include <gtl/gb/Fmt.h>
 #include <gtl/gb/Log.h>
 #include <gtl/gb/Enum.h>
@@ -345,11 +347,65 @@ namespace gtl
     }
   }
 
-  void _PrintInitInfo(const GiInitParams& params)
+  std::string _MakePipelineCachePath()
+  {
+    constexpr static const char* PIPELINE_CACHE_FILE_NAME = "pipecache.bin";
+
+    std::string path;
+
+    if (const char* overridePath = getenv("GTL_PIPELINE_CACHE_PATH"); overridePath)
+    {
+      path = overridePath;
+    }
+    else
+    {
+#if defined(__APPLE__)
+      if (const char* baseDir = getenv("HOME"); baseDir)
+      {
+        path = GB_FMT("{}/Library/Caches/gatling/{}", baseDir, PIPELINE_CACHE_FILE_NAME);
+      }
+#elif defined(_WIN32)
+      if (const char* baseDir = getenv("LOCALAPPDATA"); baseDir)
+      {
+        path = GB_FMT("{}/gatling/{}", baseDir, PIPELINE_CACHE_FILE_NAME);
+      }
+#else
+      if (const char* xdgCacheHome = getenv("XDG_CACHE_HOME"); xdgCacheHome)
+      {
+        path = GB_FMT("{}/gatling/{}", xdgCacheHome, PIPELINE_CACHE_FILE_NAME);
+      }
+      else if (const char* homeDir = getenv("HOME"); homeDir)
+      {
+        path = GB_FMT("{}/.cache/gatling/{}", homeDir, PIPELINE_CACHE_FILE_NAME);
+      }
+#endif
+    }
+
+    if (path.empty())
+    {
+      return path;
+    }
+
+    std::string cacheDir = std::filesystem::path(path).parent_path().string();
+
+    if (!cacheDir.empty() && !gbFileCreateDirectory(cacheDir.c_str(), true))
+    {
+      GB_WARN("failed to create pipeline cache directory {}", cacheDir);
+      path.clear();
+    }
+
+    return path;
+  }
+
+  void _PrintInitInfo(const GiInitParams& params, const std::string& pipelineCachePath)
   {
     GB_LOG("gatling {}.{}.{} built against MaterialX {}.{}.{}", GI_VERSION_MAJOR, GI_VERSION_MINOR, GI_VERSION_PATCH,
                                                                 MATERIALX_MAJOR_VERSION, MATERIALX_MINOR_VERSION, MATERIALX_BUILD_VERSION);
     GB_LOG("> shader path: \"{}\"", params.shaderPath);
+    if (!pipelineCachePath.empty())
+    {
+      GB_LOG("> pipeline cache path: {}", pipelineCachePath);
+    }
     GB_LOG("> MDL runtime path: \"{}\"", params.mdlRuntimePath);
     GB_LOG("> MDL search paths: {}", params.mdlSearchPaths);
   }
@@ -406,9 +462,13 @@ namespace gtl
 
     gbLogInit();
 
-    _PrintInitInfo(params);
+    std::string pipelineCachePath = _MakePipelineCachePath();
+    _PrintInitInfo(params, pipelineCachePath);
 
-    s_ctx = cgpuCreateContext("gatling");
+    s_ctx = cgpuCreateContext({
+      .appName = "gatling",
+      .pipelineCachePath = pipelineCachePath.empty() ? nullptr : pipelineCachePath.c_str()
+    });
     if (!s_ctx)
       goto fail;
 

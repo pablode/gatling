@@ -131,6 +131,12 @@ namespace gtl
   struct CgpuTlas          { uint64_t handle = 0; };
   struct CgpuBindSet       { uint64_t handle = 0; };
 
+  struct CgpuContextCreateInfo
+  {
+    const char* appName;
+    const char* pipelineCachePath = nullptr;
+  };
+
   struct CgpuImageCreateInfo
   {
     uint32_t width;
@@ -344,7 +350,7 @@ namespace gtl
   };
 
   CgpuContext* cgpuCreateContext(
-    const char* appName
+    CgpuContextCreateInfo createInfo
   );
 
   void cgpuDestroyContext(

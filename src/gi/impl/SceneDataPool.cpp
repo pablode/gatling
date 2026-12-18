@@ -183,7 +183,7 @@ namespace
 
     TestFixture()
     {
-      ctx = cgpuCreateContext("gi_test");
+      ctx = cgpuCreateContext({ .appName = "gi_test" });
       REQUIRE(ctx);
 
       stager = std::make_unique<GgpuStager>(ctx, /*hasSharedMem=*/false, /*size=*/1024 * 1024);

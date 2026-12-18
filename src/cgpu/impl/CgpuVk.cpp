@@ -1273,7 +1273,7 @@ namespace gtl
     idevice->table.vkDestroyDevice(idevice->logicalDevice, nullptr);
   }
 
-  CgpuContext* cgpuCreateContext(const char* appName)
+  CgpuContext* cgpuCreateContext(CgpuContextCreateInfo createInfo)
   {
     // refcount Volk initialization
     {
@@ -1350,14 +1350,14 @@ namespace gtl
     VkApplicationInfo appInfo = {
       .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
       .pNext = nullptr,
-      .pApplicationName = appName,
+      .pApplicationName = createInfo.appName,
       .applicationVersion = VK_MAKE_API_VERSION(versionVariant, CGPU_VERSION_MAJOR, CGPU_VERSION_MINOR, CGPU_VERSION_PATCH),
-      .pEngineName = appName,
+      .pEngineName = createInfo.appName,
       .engineVersion = VK_MAKE_API_VERSION(versionVariant, CGPU_VERSION_MAJOR, CGPU_VERSION_MINOR, CGPU_VERSION_PATCH),
       .apiVersion = CGPU_MIN_VK_API_VERSION,
     };
 
-    VkInstanceCreateInfo createInfo = {
+    VkInstanceCreateInfo instanceCreateInfo = {
       .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
       .pNext = nullptr,
       .flags = 0,
@@ -1370,7 +1370,7 @@ namespace gtl
 
     VkInstance instance;
     {
-      VkResult result = vkCreateInstance(&createInfo, nullptr, &instance);
+      VkResult result = vkCreateInstance(&instanceCreateInfo, nullptr, &instance);
 
       if (result != VK_SUCCESS)
       {
