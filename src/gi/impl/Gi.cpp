@@ -1418,16 +1418,20 @@ cleanup:
       aovMask |= (1 << int(binding.aovId));
     }
 
-    std::set<GiMaterial*> materialSet;
-    for (auto* m : scene->meshes)
+    std::unordered_set<GiMaterial*> materialSet;
+    materialSet.reserve(scene->meshes.size());
+    for (const GiMesh* mesh : scene->meshes)
     {
-      if (m->material)
+      if (mesh->material)
       {
-        materialSet.insert(m->material);
+        materialSet.insert(mesh->material);
       }
     }
 
     std::vector<GiMaterial*> materials(materialSet.begin(), materialSet.end());
+    std::sort(materials.begin(), materials.end(), [](const GiMaterial* a, const GiMaterial* b) {
+      return a->name < b->name;
+    });
 
     GB_LOG("material count: {}", materials.size());
     GB_LOG("creating shader cache..");
@@ -1467,19 +1471,26 @@ cleanup:
     // Create per-material hit shaders.
     {
       // 1. Generate GLSL from MDL in parallel
-      std::mutex cachedMaterialsMutex;
-      std::mutex hitGroupCompInfoMutex;
-      hitGroupCompInfos.reserve(materials.size());
-
       std::atomic_bool threadWorkFailed = false;
-      s_threadPool->parallelFor((uint32_t) materials.size(), [&](uint32_t i) {
-        GiMaterial* material = materials[i];
+
+      std::vector<GiMaterial*> newMaterials;
+      newMaterials.reserve(materials.size());
+      for (GiMaterial* material : materials)
+      {
         if (material->gpuData)
         {
-          std::lock_guard guard(cachedMaterialsMutex);
           cachedMaterials.push_back(material);
-          return;
         }
+        else
+        {
+          newMaterials.push_back(material);
+        }
+      }
+
+      hitGroupCompInfos.resize(newMaterials.size());
+
+      s_threadPool->parallelFor((uint32_t) newMaterials.size(), [&](uint32_t i) {
+        GiMaterial* material = newMaterials[i];
 
         GiGlslShaderGen::MaterialGenInfo genInfo;
         if (!s_shaderGen->generateMaterialInfo(*material->mcMat, genInfo, needsAuxOutput))
@@ -1491,15 +1502,14 @@ cleanup:
 
         HitGroupCompInfo groupInfo;
         groupInfo.material = material;
-        groupInfo.genInfo = genInfo;
+        groupInfo.genInfo = std::move(genInfo);
 
         if (material->mcMat->opacityClass == McOpacityClassification::Cutout)
         {
           groupInfo.anyHitInfo = HitShaderCompInfo{};
         }
 
-        std::lock_guard guard(hitGroupCompInfoMutex);
-        hitGroupCompInfos.push_back(groupInfo);
+        hitGroupCompInfos[i] = std::move(groupInfo);
       });
       if (threadWorkFailed)
       {
