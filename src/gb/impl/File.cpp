@@ -15,12 +15,13 @@
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 //
 
-#include "Mmap.h"
+#include "File.h"
 
 #include <assert.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <filesystem>
 
 #if defined (_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -213,7 +214,7 @@ namespace gtl
     return closedMapping && closedFile;
   }
 
-  void* gbMmap(GbFile* file, size_t offset, size_t size)
+  void* gbFileMmap(GbFile* file, size_t offset, size_t size)
   {
     if (size == 0)
     {
@@ -249,7 +250,7 @@ namespace gtl
     return mappedAddr;
   }
 
-  bool gbMunmap(GbFile* file, void* addr)
+  bool gbFileMunmap(GbFile* file, void* addr)
   {
     return UnmapViewOfFile(addr);
   }
@@ -348,7 +349,7 @@ namespace gtl
     return !result;
   }
 
-  void* gbMmap(GbFile* file, size_t offset, size_t size)
+  void* gbFileMmap(GbFile* file, size_t offset, size_t size)
   {
     if (size == 0)
     {
@@ -401,7 +402,7 @@ namespace gtl
     return mappedAddr;
   }
 
-  bool gbMunmap(GbFile* file, void* addr)
+  bool gbFileMunmap(GbFile* file, void* addr)
   {
     for (uint32_t i = 0; i < MAX_MAPPED_MEM_RANGES; ++i)
     {
@@ -417,4 +418,121 @@ namespace gtl
   }
 
 #endif
+
+  bool gbFileRead(const char* path, std::vector<uint8_t>& data)
+  {
+    if (!path || !path[0])
+    {
+      return false;
+    }
+
+    GbFile* file;
+    if (!gbFileOpen(path, GbFileUsage::Read, &file))
+    {
+      return false;
+    }
+
+    size_t size = gbFileSize(file);
+    if (size == 0)
+    {
+      gbFileClose(file);
+      return false;
+    }
+
+    void* ptr = gbFileMmap(file, 0, size);
+    if (!ptr)
+    {
+      gbFileClose(file);
+      return false;
+    }
+
+    data.resize(size);
+    memcpy(data.data(), ptr, size);
+
+    gbFileMunmap(file, ptr);
+    gbFileClose(file);
+    return true;
+  }
+
+  bool gbFileWrite(const char* path, const uint8_t* data, size_t size)
+  {
+    if (!path || !path[0] || !data || size == 0)
+    {
+      return false;
+    }
+
+    GbFile* file;
+    if (!gbFileCreate(path, size, &file))
+    {
+      return false;
+    }
+
+    void* ptr = gbFileMmap(file, 0, size);
+    if (!ptr)
+    {
+      gbFileClose(file);
+      return false;
+    }
+
+    memcpy(ptr, data, size);
+
+    bool munmapSuccess = gbFileMunmap(file, ptr);
+    bool closeSuccess = gbFileClose(file);
+    return munmapSuccess && closeSuccess;
+  }
+
+  bool gbFileCreateDirectory(const char* path, bool recursive)
+  {
+    if (!path || !path[0])
+    {
+      return false;
+    }
+
+    std::error_code ec;
+    if (recursive)
+    {
+      std::filesystem::create_directories(path, ec);
+    }
+    else
+    {
+      std::filesystem::create_directory(path, ec);
+    }
+    return !ec;
+  }
+
+  bool gbFileRename(const char* sourcePath, const char* destPath)
+  {
+    if (!sourcePath || !sourcePath[0] || !destPath || !destPath[0])
+    {
+      return false;
+    }
+
+    std::error_code ec;
+    std::filesystem::rename(sourcePath, destPath, ec);
+    return !ec;
+  }
+
+  bool gbFileRemove(const char* path)
+  {
+    if (!path || !path[0])
+    {
+      return false;
+    }
+
+    std::error_code ec;
+    return std::filesystem::remove(path, ec);
+  }
+
+  bool gbFileGetTempDirectory(std::string& tempDir)
+  {
+    std::error_code ec;
+    std::filesystem::path path = std::filesystem::temp_directory_path(ec);
+    if (ec)
+    {
+      return false;
+    }
+
+    tempDir = path.string();
+    return true;
+  }
 }

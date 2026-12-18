@@ -19,6 +19,9 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
+#include <string>
+#include <vector>
 
 namespace gtl
 {
@@ -36,7 +39,19 @@ namespace gtl
 
   bool gbFileClose(GbFile* file);
 
-  void* gbMmap(GbFile* file, size_t offset, size_t size);
+  void* gbFileMmap(GbFile* file, size_t offset, size_t size);
 
-  bool gbMunmap(GbFile* file, void* addr);
+  bool gbFileMunmap(GbFile* file, void* addr);
+
+  bool gbFileRead(const char* path, std::vector<uint8_t>& data);
+
+  bool gbFileWrite(const char* path, const uint8_t* data, size_t size);
+
+  bool gbFileCreateDirectory(const char* path, bool recursive = true);
+
+  bool gbFileRename(const char* sourcePath, const char* destPath);
+
+  bool gbFileRemove(const char* path);
+
+  bool gbFileGetTempDirectory(std::string& tempDir);
 }

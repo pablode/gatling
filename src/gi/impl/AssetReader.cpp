@@ -16,7 +16,7 @@
 //
 
 #include "AssetReader.h"
-#include <gtl/gb/Mmap.h>
+#include <gtl/gb/File.h>
 
 namespace gtl
 {
@@ -36,7 +36,7 @@ namespace gtl
     }
 
     size_t size = gbFileSize(file);
-    void* data = gbMmap(file, 0, size);
+    void* data = gbFileMmap(file, 0, size);
     if (!data)
     {
       gbFileClose(file);
@@ -70,7 +70,7 @@ namespace gtl
   void GiMmapAssetReader::close(GiAsset* asset)
   {
     auto iasset = (GiMmapAsset*)asset;
-    gbMunmap(iasset->file, iasset->data);
+    gbFileMunmap(iasset->file, iasset->data);
     gbFileClose(iasset->file);
     delete iasset;
   }
