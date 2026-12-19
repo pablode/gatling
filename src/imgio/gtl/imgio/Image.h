@@ -37,11 +37,23 @@ namespace gtl
     Unsupported,
     Rgba8Unorm,
     Rgba16Float,
-    R32Float
+    R32Float,
+    Bc1Unorm,
+    Bc1UnormSrgb,
+    Bc2Unorm,
+    Bc2UnormSrgb,
+    Bc3Unorm,
+    Bc3UnormSrgb,
+    Bc4Unorm,
+    Bc4Snorm,
+    Bc5Unorm,
+    Bc5Snorm,
+    Bc7Unorm,
+    Bc7UnormSrgb
   };
 
-  // The format describes the component type; the number of components per pixel is
-  // stored in ImgioImage::channelCount and ranges from 1 to 4.
+  // For uncompressed formats, the format describes the component type; the number of
+  // components per pixel is stored in ImgioImage::channelCount and ranges from 1 to 4.
   struct ImgioImage
   {
     ImgioFormat format = ImgioFormat::Rgba8Unorm;

@@ -105,6 +105,16 @@ namespace gtl
     CgpuImageFormat::R16G16B16A16Sfloat,
     CgpuImageFormat::R32Sfloat,
     CgpuImageFormat::R32G32B32A32Sfloat,
+    CgpuImageFormat::Bc1Unorm,
+    CgpuImageFormat::Bc1UnormSrgb,
+    CgpuImageFormat::Bc2Unorm,
+    CgpuImageFormat::Bc2UnormSrgb,
+    CgpuImageFormat::Bc3Unorm,
+    CgpuImageFormat::Bc3UnormSrgb,
+    CgpuImageFormat::Bc4Unorm,
+    CgpuImageFormat::Bc4Snorm,
+    CgpuImageFormat::Bc5Unorm,
+    CgpuImageFormat::Bc5Snorm,
     CgpuImageFormat::Bc7Unorm,
     CgpuImageFormat::Bc7UnormSrgb
   };
@@ -836,7 +846,7 @@ namespace gtl
                                             VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
                                             VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
 
-    if (format != CgpuImageFormat::Bc7Unorm && format != CgpuImageFormat::Bc7UnormSrgb)
+    if (cgpuGetImageFormatBlockSize(format) == 1)
     {
       requiredFeatures |= VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT |
                           VK_FORMAT_FEATURE_TRANSFER_DST_BIT;

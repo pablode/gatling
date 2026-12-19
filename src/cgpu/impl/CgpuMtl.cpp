@@ -372,6 +372,26 @@ namespace gtl
       return MTL::PixelFormatR32Float;
     case CgpuImageFormat::R32G32B32A32Sfloat:
       return MTL::PixelFormatRGBA32Float;
+    case CgpuImageFormat::Bc1Unorm:
+      return MTL::PixelFormatBC1_RGBA;
+    case CgpuImageFormat::Bc1UnormSrgb:
+      return MTL::PixelFormatBC1_RGBA_sRGB;
+    case CgpuImageFormat::Bc2Unorm:
+      return MTL::PixelFormatBC2_RGBA;
+    case CgpuImageFormat::Bc2UnormSrgb:
+      return MTL::PixelFormatBC2_RGBA_sRGB;
+    case CgpuImageFormat::Bc3Unorm:
+      return MTL::PixelFormatBC3_RGBA;
+    case CgpuImageFormat::Bc3UnormSrgb:
+      return MTL::PixelFormatBC3_RGBA_sRGB;
+    case CgpuImageFormat::Bc4Unorm:
+      return MTL::PixelFormatBC4_RUnorm;
+    case CgpuImageFormat::Bc4Snorm:
+      return MTL::PixelFormatBC4_RSnorm;
+    case CgpuImageFormat::Bc5Unorm:
+      return MTL::PixelFormatBC5_RGUnorm;
+    case CgpuImageFormat::Bc5Snorm:
+      return MTL::PixelFormatBC5_RGSnorm;
     case CgpuImageFormat::Bc7Unorm:
       return MTL::PixelFormatBC7_RGBAUnorm;
     case CgpuImageFormat::Bc7UnormSrgb:

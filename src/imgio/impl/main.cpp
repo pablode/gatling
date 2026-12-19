@@ -77,14 +77,20 @@ void _LoadImageHdr(const char* fileName, const std::vector<half>& ref, uint32_t 
   CHECK_EQ(img.data, refBytes);
 }
 
-ImgioColorSpace _LoadImageColorSpace(const char* fileName)
+ImgioImage _LoadImageInfo(const char* fileName)
 {
   ImgioImage img;
   std::vector<uint8_t> fileData;
 
+  CAPTURE(std::string(fileName));
   REQUIRE(_ReadFile(fs::path(IMGIO_TESTENV_DIR) / fileName, fileData));
   REQUIRE_EQ(ImgioLoadImage(&fileData[0], fileData.size(), &img), ImgioError::None);
-  return img.colorSpace;
+  return img;
+}
+
+ImgioColorSpace _LoadImageColorSpace(const char* fileName)
+{
+  return _LoadImageInfo(fileName).colorSpace;
 }
 
 static const std::vector<uint8_t> REF_1C = {128, 64, 255, 0};
@@ -108,6 +114,22 @@ static const std::vector<uint8_t> REF_3C_JPG = {254,   0,   0,  // red
                                                   1, 255,   1}; // green
 
 static const std::vector<uint8_t> REF_3C_LONG = {127, 63, 191, 127, 63, 191, 127, 63, 191, 127, 63, 191};
+
+static const std::vector<uint8_t> REF_3C_ALPHA = {255,   0,   0, 255,
+                                                    0,   0, 255, 255,
+                                                  255, 255, 255, 255,
+                                                    0, 255,   0, 255};
+
+static const std::vector<uint8_t> REF_BC1 = { 0,  1,  2,  3,  4,  5,  6,  7,
+                                              8,  9, 10, 11, 12, 13, 14, 15,
+                                             16, 17, 18, 19, 20, 21, 22, 23,
+                                             24, 25, 26, 27, 28, 29, 30, 31};
+
+static const std::vector<uint8_t> REF_BC7 = { 0,  1,  2,  3,  4,  5,  6,  7,
+                                              8,  9, 10, 11, 12, 13, 14, 15};
+
+static const std::vector<uint8_t> REF_R32F = { 0x00, 0x00, 0x00, 0x3F,
+                                               0x00, 0x00, 0x80, 0x3F};
 
 TEST_CASE("Load.Png")
 {
@@ -144,6 +166,35 @@ TEST_CASE("Load.Tga")
   _LoadImage("4c.tga", REF_3C, 3);
   _LoadImage("2c.tga", REF_2C, 2);
   _LoadImage("1c.tga", REF_1C, 1);
+}
+
+TEST_CASE("Load.Dds")
+{
+  _LoadImage("4c.dds", REF_3C_ALPHA, 4);
+
+  ImgioImage bc1 = _LoadImageInfo("4c_bc1.dds");
+  CHECK_EQ(bc1.format, ImgioFormat::Bc1Unorm);
+  CHECK_EQ(bc1.colorSpace, ImgioColorSpace::Default);
+  CHECK_EQ(bc1.width, 5u);
+  CHECK_EQ(bc1.height, 5u);
+  CHECK_EQ(bc1.channelCount, 4u);
+  CHECK_EQ(bc1.data, REF_BC1);
+
+  ImgioImage bc7 = _LoadImageInfo("4c_bc7_srgb.dds");
+  CHECK_EQ(bc7.format, ImgioFormat::Bc7UnormSrgb);
+  CHECK_EQ(bc7.colorSpace, ImgioColorSpace::Srgb);
+  CHECK_EQ(bc7.width, 4u);
+  CHECK_EQ(bc7.height, 4u);
+  CHECK_EQ(bc7.channelCount, 4u);
+  CHECK_EQ(bc7.data, REF_BC7);
+
+  ImgioImage r32f = _LoadImageInfo("1c_r32f.dds");
+  CHECK_EQ(r32f.format, ImgioFormat::R32Float);
+  CHECK_EQ(r32f.colorSpace, ImgioColorSpace::Default);
+  CHECK_EQ(r32f.width, 2u);
+  CHECK_EQ(r32f.height, 1u);
+  CHECK_EQ(r32f.channelCount, 1u);
+  CHECK_EQ(r32f.data, REF_R32F);
 }
 
 TEST_CASE("Load.GreyscaleChannelToRgb")

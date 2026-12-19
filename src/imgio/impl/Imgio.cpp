@@ -22,6 +22,7 @@
 #include "HdrDecoder.h"
 #include "TiffDecoder.h"
 #include "TgaDecoder.h"
+#include "DdsDecoder.h"
 
 #include <stdlib.h>
 #include <utility>
@@ -153,7 +154,12 @@ namespace gtl
       }
       return r;
     }
+    if (r != ImgioError::UnsupportedEncoding)
+    {
+      return r;
+    }
 
+    r = ImgioDdsDecoder::decode(size, data, img);
     return r;
   }
 }

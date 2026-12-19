@@ -47,7 +47,7 @@ namespace
   using namespace gtl;
 
   constexpr static const float BYTES_TO_MIB = 1.0f / (1024.0f * 1024.0f);
-  constexpr static const uint32_t BC7_BLOCK_SIZE = 4;
+  constexpr static const uint32_t BC_BLOCK_SIZE = 4;
   constexpr static const uint32_t BC7_BLOCK_BYTES = 16;
 
   float _ToMib(uint64_t byteCount)
@@ -66,6 +66,16 @@ namespace
     case CgpuImageFormat::R16G16B16A16Sfloat: return "R16G16B16A16Sfloat";
     case CgpuImageFormat::R32Sfloat: return "R32Sfloat";
     case CgpuImageFormat::R32G32B32A32Sfloat: return "R32G32B32A32Sfloat";
+    case CgpuImageFormat::Bc1Unorm: return "BC1_UNORM";
+    case CgpuImageFormat::Bc1UnormSrgb: return "BC1_UNORM_SRGB";
+    case CgpuImageFormat::Bc2Unorm: return "BC2_UNORM";
+    case CgpuImageFormat::Bc2UnormSrgb: return "BC2_UNORM_SRGB";
+    case CgpuImageFormat::Bc3Unorm: return "BC3_UNORM";
+    case CgpuImageFormat::Bc3UnormSrgb: return "BC3_UNORM_SRGB";
+    case CgpuImageFormat::Bc4Unorm: return "BC4_UNORM";
+    case CgpuImageFormat::Bc4Snorm: return "BC4_SNORM";
+    case CgpuImageFormat::Bc5Unorm: return "BC5_UNORM";
+    case CgpuImageFormat::Bc5Snorm: return "BC5_SNORM";
     case CgpuImageFormat::Bc7Unorm: return "BC7_UNORM";
     case CgpuImageFormat::Bc7UnormSrgb: return "BC7_UNORM_SRGB";
     default: return "Undefined";
@@ -74,8 +84,8 @@ namespace
 
   std::vector<uint8_t> _CompressImageToBc7(const ImgioImage& image, uint32_t paddedWidth, uint32_t paddedHeight)
   {
-    uint32_t blockCountX = paddedWidth / BC7_BLOCK_SIZE;
-    uint32_t blockCountY = paddedHeight / BC7_BLOCK_SIZE;
+    uint32_t blockCountX = paddedWidth / BC_BLOCK_SIZE;
+    uint32_t blockCountY = paddedHeight / BC_BLOCK_SIZE;
     std::vector<uint8_t> compressedData(size_t(blockCountX) * blockCountY * BC7_BLOCK_BYTES);
 
     bc7enc_compress_block_params params;
@@ -83,21 +93,21 @@ namespace
 
     uint32_t channelCount = image.channelCount;
 
-    uint8_t blockPixels[BC7_BLOCK_SIZE * BC7_BLOCK_SIZE * 4];
+    uint8_t blockPixels[BC_BLOCK_SIZE * BC_BLOCK_SIZE * 4];
 
     for (uint32_t blockY = 0; blockY < blockCountY; blockY++)
     {
       for (uint32_t blockX = 0; blockX < blockCountX; blockX++)
       {
-        for (uint32_t y = 0; y < BC7_BLOCK_SIZE; y++)
+        for (uint32_t y = 0; y < BC_BLOCK_SIZE; y++)
         {
-          uint32_t srcY = std::min(blockY * BC7_BLOCK_SIZE + y, image.height - 1);
+          uint32_t srcY = std::min(blockY * BC_BLOCK_SIZE + y, image.height - 1);
 
-          for (uint32_t x = 0; x < BC7_BLOCK_SIZE; x++)
+          for (uint32_t x = 0; x < BC_BLOCK_SIZE; x++)
           {
-            uint32_t srcX = std::min(blockX * BC7_BLOCK_SIZE + x, image.width - 1);
+            uint32_t srcX = std::min(blockX * BC_BLOCK_SIZE + x, image.width - 1);
             const uint8_t* srcPixel = &image.data[(size_t(srcY) * image.width + srcX) * channelCount];
-            uint8_t* dstPixel = &blockPixels[(y * BC7_BLOCK_SIZE + x) * 4];
+            uint8_t* dstPixel = &blockPixels[(y * BC_BLOCK_SIZE + x) * 4];
 
             dstPixel[0] = srcPixel[0];
             dstPixel[1] = (channelCount > 1) ? srcPixel[1] : 0;
@@ -127,8 +137,54 @@ namespace
       return CgpuImageFormat::R16G16B16A16Sfloat;
     case ImgioFormat::R32Float:
       return CgpuImageFormat::R32Sfloat;
+    case ImgioFormat::Bc1Unorm:
+      return CgpuImageFormat::Bc1Unorm;
+    case ImgioFormat::Bc1UnormSrgb:
+      return CgpuImageFormat::Bc1UnormSrgb;
+    case ImgioFormat::Bc2Unorm:
+      return CgpuImageFormat::Bc2Unorm;
+    case ImgioFormat::Bc2UnormSrgb:
+      return CgpuImageFormat::Bc2UnormSrgb;
+    case ImgioFormat::Bc3Unorm:
+      return CgpuImageFormat::Bc3Unorm;
+    case ImgioFormat::Bc3UnormSrgb:
+      return CgpuImageFormat::Bc3UnormSrgb;
+    case ImgioFormat::Bc4Unorm:
+      return CgpuImageFormat::Bc4Unorm;
+    case ImgioFormat::Bc4Snorm:
+      return CgpuImageFormat::Bc4Snorm;
+    case ImgioFormat::Bc5Unorm:
+      return CgpuImageFormat::Bc5Unorm;
+    case ImgioFormat::Bc5Snorm:
+      return CgpuImageFormat::Bc5Snorm;
+    case ImgioFormat::Bc7Unorm:
+      return CgpuImageFormat::Bc7Unorm;
+    case ImgioFormat::Bc7UnormSrgb:
+      return CgpuImageFormat::Bc7UnormSrgb;
     default:
       return CgpuImageFormat::Undefined;
+    }
+  }
+
+  bool _IsBlockCompressedFormat(ImgioFormat format)
+  {
+    switch (format)
+    {
+    case ImgioFormat::Bc1Unorm:
+    case ImgioFormat::Bc1UnormSrgb:
+    case ImgioFormat::Bc2Unorm:
+    case ImgioFormat::Bc2UnormSrgb:
+    case ImgioFormat::Bc3Unorm:
+    case ImgioFormat::Bc3UnormSrgb:
+    case ImgioFormat::Bc4Unorm:
+    case ImgioFormat::Bc4Snorm:
+    case ImgioFormat::Bc5Unorm:
+    case ImgioFormat::Bc5Snorm:
+    case ImgioFormat::Bc7Unorm:
+    case ImgioFormat::Bc7UnormSrgb:
+      return true;
+    default:
+      return false;
     }
   }
 
@@ -630,11 +686,18 @@ namespace gtl
     uploadInfo.height = imageData.height;
     uploadInfo.size = imageData.size;
 
+    if (_IsBlockCompressedFormat(imageData.format))
+    {
+      uploadInfo.width = (imageData.width + BC_BLOCK_SIZE - 1) / BC_BLOCK_SIZE * BC_BLOCK_SIZE;
+      uploadInfo.height = (imageData.height + BC_BLOCK_SIZE - 1) / BC_BLOCK_SIZE * BC_BLOCK_SIZE;
+      return uploadInfo;
+    }
+
     if (imageData.format == ImgioFormat::Rgba8Unorm && isSrgb)
     {
-      uint32_t paddedWidth = (imageData.width + BC7_BLOCK_SIZE - 1) / BC7_BLOCK_SIZE * BC7_BLOCK_SIZE;
-      uint32_t paddedHeight = (imageData.height + BC7_BLOCK_SIZE - 1) / BC7_BLOCK_SIZE * BC7_BLOCK_SIZE;
-      size_t compressedSize = size_t(paddedWidth / BC7_BLOCK_SIZE) * (paddedHeight / BC7_BLOCK_SIZE) * BC7_BLOCK_BYTES;
+      uint32_t paddedWidth = (imageData.width + BC_BLOCK_SIZE - 1) / BC_BLOCK_SIZE * BC_BLOCK_SIZE;
+      uint32_t paddedHeight = (imageData.height + BC_BLOCK_SIZE - 1) / BC_BLOCK_SIZE * BC_BLOCK_SIZE;
+      size_t compressedSize = size_t(paddedWidth / BC_BLOCK_SIZE) * (paddedHeight / BC_BLOCK_SIZE) * BC7_BLOCK_BYTES;
 
       if (compressedSize < imageData.size)
       {
@@ -1351,5 +1414,39 @@ TEST_CASE("TextureManager.DropConstantChannelsOfFullyConstantImage")
   CHECK_EQ(image.data, (std::vector<uint8_t>{ 10, 10 }));
   CHECK_EQ(channelInfo.channelCount, 1u);
   CHECK_EQ(_UintFallbacks(channelInfo), (std::vector<uint32_t>{ 0, 20, 30, 40 }));
+}
+
+TEST_CASE("TextureManager.TranslateCompressedFormats")
+{
+  CHECK_EQ(_TranslateImageFormat(ImgioFormat::Bc1Unorm, 4), CgpuImageFormat::Bc1Unorm);
+  CHECK_EQ(_TranslateImageFormat(ImgioFormat::Bc1UnormSrgb, 4), CgpuImageFormat::Bc1UnormSrgb);
+  CHECK_EQ(_TranslateImageFormat(ImgioFormat::Bc2Unorm, 4), CgpuImageFormat::Bc2Unorm);
+  CHECK_EQ(_TranslateImageFormat(ImgioFormat::Bc2UnormSrgb, 4), CgpuImageFormat::Bc2UnormSrgb);
+  CHECK_EQ(_TranslateImageFormat(ImgioFormat::Bc3Unorm, 4), CgpuImageFormat::Bc3Unorm);
+  CHECK_EQ(_TranslateImageFormat(ImgioFormat::Bc3UnormSrgb, 4), CgpuImageFormat::Bc3UnormSrgb);
+  CHECK_EQ(_TranslateImageFormat(ImgioFormat::Bc4Unorm, 1), CgpuImageFormat::Bc4Unorm);
+  CHECK_EQ(_TranslateImageFormat(ImgioFormat::Bc4Snorm, 1), CgpuImageFormat::Bc4Snorm);
+  CHECK_EQ(_TranslateImageFormat(ImgioFormat::Bc5Unorm, 2), CgpuImageFormat::Bc5Unorm);
+  CHECK_EQ(_TranslateImageFormat(ImgioFormat::Bc5Snorm, 2), CgpuImageFormat::Bc5Snorm);
+  CHECK_EQ(_TranslateImageFormat(ImgioFormat::Bc7Unorm, 4), CgpuImageFormat::Bc7Unorm);
+  CHECK_EQ(_TranslateImageFormat(ImgioFormat::Bc7UnormSrgb, 4), CgpuImageFormat::Bc7UnormSrgb);
+}
+
+TEST_CASE("TextureManager.SkipChannelCompactionOfCompressedImage")
+{
+  ImgioImage image;
+  image.format = ImgioFormat::Bc1Unorm;
+  image.width = 8;
+  image.height = 4;
+  image.channelCount = 4;
+  image.size = 16;
+  image.data = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+  GiTextureChannelInfo channelInfo;
+
+  _DropTrailingConstantChannels(image, channelInfo, true);
+
+  CHECK_EQ(image.channelCount, 4u);
+  CHECK_EQ(image.data.size(), 16u);
+  CHECK_EQ(channelInfo.channelCount, 4u);
 }
 #endif
