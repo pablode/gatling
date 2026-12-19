@@ -107,14 +107,18 @@ namespace gtl
 
   struct CgpuIDeviceProperties
   {
+    uint32_t   deviceID;
     VkDriverId driverID;
-    uint32_t minAccelerationStructureScratchOffsetAlignment;
-    size_t   minMemoryMapAlignment;
-    uint64_t optimalBufferCopyOffsetAlignment;
-    uint64_t optimalBufferCopyRowPitchAlignment;
-    uint32_t shaderGroupBaseAlignment;
-    uint32_t shaderGroupHandleAlignment;
-    uint32_t shaderGroupHandleSize;
+    uint32_t   driverVersion;
+    uint32_t   minAccelerationStructureScratchOffsetAlignment;
+    size_t     minMemoryMapAlignment;
+    uint64_t   optimalBufferCopyOffsetAlignment;
+    uint64_t   optimalBufferCopyRowPitchAlignment;
+    uint8_t    pipelineCacheUUID[VK_UUID_SIZE];
+    uint32_t   shaderGroupBaseAlignment;
+    uint32_t   shaderGroupHandleAlignment;
+    uint32_t   shaderGroupHandleSize;
+    uint32_t   vendorID;
   };
 
   struct CgpuIDeviceFeatures
@@ -537,10 +541,13 @@ namespace gtl
 
   static CgpuIDeviceProperties cgpuGetInternalDeviceProperties(const CgpuDevicePropertyChain& chain)
   {
-    const VkPhysicalDeviceLimits& limits = chain.properties2.properties.limits;
+    const VkPhysicalDeviceProperties& properties = chain.properties2.properties;
+    const VkPhysicalDeviceLimits& limits = properties.limits;
 
-    return CgpuIDeviceProperties {
+    CgpuIDeviceProperties internalProperties = {
+      .deviceID = properties.deviceID,
       .driverID = chain.driver.driverID,
+      .driverVersion = properties.driverVersion,
       .minAccelerationStructureScratchOffsetAlignment =
         chain.accelerationStructure.minAccelerationStructureScratchOffsetAlignment,
       .minMemoryMapAlignment = limits.minMemoryMapAlignment,
@@ -548,8 +555,12 @@ namespace gtl
       .optimalBufferCopyRowPitchAlignment = limits.optimalBufferCopyRowPitchAlignment,
       .shaderGroupBaseAlignment = chain.rayTracingPipeline.shaderGroupBaseAlignment,
       .shaderGroupHandleAlignment = chain.rayTracingPipeline.shaderGroupHandleAlignment,
-      .shaderGroupHandleSize = chain.rayTracingPipeline.shaderGroupHandleSize
+      .shaderGroupHandleSize = chain.rayTracingPipeline.shaderGroupHandleSize,
+      .vendorID = properties.vendorID
     };
+    memcpy(internalProperties.pipelineCacheUUID, properties.pipelineCacheUUID, VK_UUID_SIZE);
+
+    return internalProperties;
   }
 
   struct CgpuDeviceFeatureChain
