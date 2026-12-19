@@ -2329,6 +2329,12 @@ cleanup:
     {
       cgpuCreateRtPipelineLibrary(ctx, moduleCreateInfo, ishader, ishader->stageFlags,
                                   createInfo.maxRayPayloadSize, createInfo.maxRayHitAttributeSize);
+
+      if (ctx->debugUtilsEnabled && createInfo.debugName)
+      {
+        cgpuSetObjectName(idevice.logicalDevice, VK_OBJECT_TYPE_PIPELINE,
+                          (uint64_t) ishader->pipelineLibrary.pipeline, createInfo.debugName);
+      }
     }
   }
 
