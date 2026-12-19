@@ -73,3 +73,6 @@
 [submodule "extern/bc7enc_rdo"]
 	path = extern/bc7enc_rdo
 	url = https://github.com/richgel999/bc7enc_rdo.git
+[submodule "extern/ddspp"]
+	path = extern/ddspp
+	url = https://github.com/redorav/ddspp.git
