@@ -1750,7 +1750,7 @@ cleanup:
       auto hitGroupCount = (uint32_t) hitGroupCompInfos.size();
 
       std::vector<CgpuShaderCreateInfo> createInfos;
-      createInfos.reserve(hitGroupCount * 2);
+      createInfos.reserve(hitGroupCount * 3);
 
       for (uint32_t i = 0; i < hitGroupCount; i++)
       {
