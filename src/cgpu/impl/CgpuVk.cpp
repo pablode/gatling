@@ -126,6 +126,7 @@ namespace gtl
     bool driverProperties;
     bool maintenance4;
     bool pageableDeviceLocalMemory;
+    bool pipelineBinaries;
     bool pipelineLibraries;
     bool rayTracingValidation;
   };
@@ -573,6 +574,7 @@ namespace gtl
     VkPhysicalDeviceShaderClockFeaturesKHR shaderClock;
     VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV rayTracingInvocationReorder;
     VkPhysicalDeviceRayTracingValidationFeaturesNV rayTracingValidation;
+    VkPhysicalDevicePipelineBinaryFeaturesKHR pipelineBinary;
     VkPhysicalDeviceMaintenance5FeaturesKHR maintenance5;
     VkPhysicalDeviceTimelineSemaphoreFeaturesKHR timelineSemaphore;
     VkPhysicalDeviceSynchronization2FeaturesKHR synchronization2;
@@ -672,6 +674,16 @@ namespace gtl
     }
 #endif
 
+    chain.pipelineBinary = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_FEATURES_KHR,
+      .pNext = pNext
+    };
+
+    if (findExtension(VK_KHR_PIPELINE_BINARY_EXTENSION_NAME))
+    {
+      pNext = &chain.pipelineBinary;
+    }
+
     chain.maintenance5 = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR,
       .pNext = pNext
@@ -745,6 +757,10 @@ namespace gtl
     {
       extensions.push_back(VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME);
       extensions.push_back(VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME);
+    }
+    if (internalFeatures.pipelineBinaries)
+    {
+      extensions.push_back(VK_KHR_PIPELINE_BINARY_EXTENSION_NAME);
     }
     if (internalFeatures.pipelineLibraries)
     {
@@ -948,6 +964,7 @@ namespace gtl
       .driverProperties = findExtension(VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME),
       .maintenance4 = CGPU_ENABLE_FEATURE(maintenance4, maintenance4),
       .pageableDeviceLocalMemory = pageableDeviceLocalMemory,
+      .pipelineBinaries = CGPU_ENABLE_FEATURE(pipelineBinary, pipelineBinaries),
       .pipelineLibraries = CGPU_ENABLE_FEATURE(groupHandles, pipelineLibraryGroupHandles),
       .rayTracingValidation = CGPU_ENABLE_FEATURE(rayTracingValidation, rayTracingValidation)
     };
@@ -1014,6 +1031,7 @@ namespace gtl
     CGPU_PRINT_FEATURE(internalFeatures, driverProperties);
     CGPU_PRINT_FEATURE(internalFeatures, maintenance4);
     CGPU_PRINT_FEATURE(internalFeatures, pageableDeviceLocalMemory);
+    CGPU_PRINT_FEATURE(internalFeatures, pipelineBinaries);
     CGPU_PRINT_FEATURE(internalFeatures, pipelineLibraries);
     CGPU_PRINT_FEATURE(features,         rayTracingInvocationReorder);
     CGPU_PRINT_FEATURE(internalFeatures, rayTracingValidation);
