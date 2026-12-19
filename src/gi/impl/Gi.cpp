@@ -1751,6 +1751,10 @@ cleanup:
 
       std::vector<CgpuShaderCreateInfo> createInfos;
       createInfos.reserve(hitGroupCount * 3);
+#ifndef NDEBUG
+      std::vector<std::string> debugNames;
+      debugNames.reserve(hitGroupCount * 3);
+#endif
 
       for (uint32_t i = 0; i < hitGroupCount; i++)
       {
@@ -1759,14 +1763,36 @@ cleanup:
         // regular hit group
         {
           const std::vector<uint8_t>& cSpv = compInfo.closestHitInfo.spv;
-          createInfos.push_back({ .size = cSpv.size(), .source = cSpv.data(), .stageFlags = CgpuShaderStage::ClosestHit,
-                                  .maxRayPayloadSize = maxRayPayloadSize, .maxRayHitAttributeSize = maxRayHitAttributeSize, });
+
+          CgpuShaderCreateInfo createInfo = {
+            .size = cSpv.size(),
+            .source = cSpv.data(),
+            .stageFlags = CgpuShaderStage::ClosestHit,
+            .maxRayPayloadSize = maxRayPayloadSize,
+            .maxRayHitAttributeSize = maxRayHitAttributeSize,
+          };
+#ifndef NDEBUG
+          debugNames.push_back(GB_FMT("chit:{}", compInfo.material->name));
+          createInfo.debugName = debugNames.back().c_str();
+#endif
+          createInfos.push_back(createInfo);
 
           if (compInfo.anyHitInfo)
           {
             const std::vector<uint8_t>& aSpv = compInfo.anyHitInfo->spv;
-            createInfos.push_back({ .size = aSpv.size(), .source = aSpv.data(), .stageFlags = CgpuShaderStage::AnyHit,
-                                    .maxRayPayloadSize = maxRayPayloadSize, .maxRayHitAttributeSize = maxRayHitAttributeSize, });
+
+            CgpuShaderCreateInfo anyHitCreateInfo = {
+              .size = aSpv.size(),
+              .source = aSpv.data(),
+              .stageFlags = CgpuShaderStage::AnyHit,
+              .maxRayPayloadSize = maxRayPayloadSize,
+              .maxRayHitAttributeSize = maxRayHitAttributeSize,
+            };
+#ifndef NDEBUG
+            debugNames.push_back(GB_FMT("ahit:{}", compInfo.material->name));
+            anyHitCreateInfo.debugName = debugNames.back().c_str();
+#endif
+            createInfos.push_back(anyHitCreateInfo);
           }
         }
 
@@ -1774,8 +1800,19 @@ cleanup:
         if (compInfo.anyHitInfo)
         {
           const std::vector<uint8_t>& aSpv = compInfo.anyHitInfo->shadowSpv;
-          createInfos.push_back({ .size = aSpv.size(), .source = aSpv.data(), .stageFlags = CgpuShaderStage::AnyHit,
-                                  .maxRayPayloadSize = maxRayPayloadSize, .maxRayHitAttributeSize = maxRayHitAttributeSize, });
+
+          CgpuShaderCreateInfo shadowCreateInfo = {
+            .size = aSpv.size(),
+            .source = aSpv.data(),
+            .stageFlags = CgpuShaderStage::AnyHit,
+            .maxRayPayloadSize = maxRayPayloadSize,
+            .maxRayHitAttributeSize = maxRayHitAttributeSize,
+          };
+#ifndef NDEBUG
+          debugNames.push_back(GB_FMT("ahit:shadow:{}", compInfo.material->name));
+          shadowCreateInfo.debugName = debugNames.back().c_str();
+#endif
+          createInfos.push_back(shadowCreateInfo);
         }
       }
 
@@ -1870,6 +1907,7 @@ cleanup:
                               .size = spv.size(),
                               .source = spv.data(),
                               .stageFlags = CgpuShaderStage::RayGen,
+                              .debugName = "rgen",
                               .maxRayPayloadSize = maxRayPayloadSize,
                               .maxRayHitAttributeSize = maxRayHitAttributeSize
                             }, &rgenShader))
@@ -1898,6 +1936,7 @@ cleanup:
                                 .size = spv.size(),
                                 .source = spv.data(),
                                 .stageFlags = CgpuShaderStage::Miss,
+                                .debugName = "miss",
                                 .maxRayPayloadSize = maxRayPayloadSize,
                                 .maxRayHitAttributeSize = maxRayHitAttributeSize
                               }, &missShader))
@@ -1921,6 +1960,7 @@ cleanup:
                                 .size = spv.size(),
                                 .source = spv.data(),
                                 .stageFlags = CgpuShaderStage::Miss,
+                                .debugName = "miss:shadow",
                                 .maxRayPayloadSize = maxRayPayloadSize,
                                 .maxRayHitAttributeSize = maxRayHitAttributeSize
                               }, &missShader))
