@@ -25,6 +25,7 @@ endforeach()
 set(GTL_TEST_OUTPUT_DIR "${PROJECT_SOURCE_DIR}/TEST")
 
 option(GTL_VERBOSE "Enable verbose logging." OFF)
+option(GTL_SPIRV_DEBUG_INFO "Generate debug info in SPIR-V shaders." OFF)
 cmake_dependent_option(GTL_METAL_BACKEND "Use Metal instead of Vulkan graphics backend." ON "APPLE" OFF)
 
 include(cmake/BuildConfig.cmake)

@@ -128,7 +128,7 @@ namespace gtl
     shader.setEnvInput(glslang::EShSourceGlsl, language, glslang::EShClient::EShClientVulkan, 450);
 
     EShMessages messages = static_cast<EShMessages>(EShMsgVulkanRules | EShMsgSpvRules);
-#ifndef NDEBUG
+#ifdef GTL_SPIRV_DEBUG_INFO
     messages = static_cast<EShMessages>(messages | EShMsgDebugInfo);
 #endif
 
@@ -160,10 +160,12 @@ namespace gtl
     }
 
     glslang::SpvOptions spvOptions;
-#ifdef NDEBUG
-    spvOptions.stripDebugInfo = true;
-#else
+#ifdef GTL_SPIRV_DEBUG_INFO
     spvOptions.generateDebugInfo = true;
+#else
+    spvOptions.stripDebugInfo = true;
+#endif
+#ifndef NDEBUG
     spvOptions.validate = true;
 #endif
 

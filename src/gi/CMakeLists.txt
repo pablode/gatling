@@ -38,6 +38,10 @@ function(configure_target TARGET)
       GI_SHADER_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/shaders"
   )
 
+  if(GTL_SPIRV_DEBUG_INFO)
+    target_compile_definitions(${TARGET} PRIVATE GTL_SPIRV_DEBUG_INFO=1)
+  endif()
+
   target_link_libraries(
     ${TARGET}
     PUBLIC
