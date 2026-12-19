@@ -35,7 +35,19 @@ namespace gtl
     Rg16Float,
     Rgb16Float,
     Rgba16Float,
-    R32Float
+    R32Float,
+    Bc1Unorm,
+    Bc1UnormSrgb,
+    Bc2Unorm,
+    Bc2UnormSrgb,
+    Bc3Unorm,
+    Bc3UnormSrgb,
+    Bc4Unorm,
+    Bc4Snorm,
+    Bc5Unorm,
+    Bc5Snorm,
+    Bc7Unorm,
+    Bc7UnormSrgb
   };
 
   struct ImgioImage

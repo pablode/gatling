@@ -58,6 +58,18 @@ void _LoadImageHdr(const char* fileName, const std::vector<half>& ref, ImgioForm
   CHECK_EQ(img.data, refBytes);
 }
 
+ImgioImage _LoadImageInfo(const char* fileName)
+{
+  ImgioImage img;
+  std::vector<uint8_t> fileData;
+  std::string filePath = GB_FMT("{}/{}", IMGIO_TESTENV_DIR, fileName);
+
+  CAPTURE(std::string(fileName));
+  REQUIRE(gbFileRead(filePath.c_str(), fileData));
+  REQUIRE_EQ(ImgioLoadImage(&fileData[0], fileData.size(), &img), ImgioError::None);
+  return img;
+}
+
 static const std::vector<uint8_t> REF_1C = {128, 64, 255, 0};
 
 static const std::vector<uint8_t> REF_2C = {128, 64, 64, 32, 255, 255, 0, 128};
@@ -71,6 +83,22 @@ static const std::vector<uint8_t> REF_3C_JPG = {254,   0,   0,  // red
                                                   0,   0, 254,  // blue
                                                 255, 255, 255,  // white
                                                   1, 255,   1}; // green
+
+static const std::vector<uint8_t> REF_3C_ALPHA = {255,   0,   0, 255,
+                                                    0,   0, 255, 255,
+                                                  255, 255, 255, 255,
+                                                    0, 255,   0, 255};
+
+static const std::vector<uint8_t> REF_BC1 = { 0,  1,  2,  3,  4,  5,  6,  7,
+                                              8,  9, 10, 11, 12, 13, 14, 15,
+                                             16, 17, 18, 19, 20, 21, 22, 23,
+                                             24, 25, 26, 27, 28, 29, 30, 31};
+
+static const std::vector<uint8_t> REF_BC7 = { 0,  1,  2,  3,  4,  5,  6,  7,
+                                              8,  9, 10, 11, 12, 13, 14, 15};
+
+static const std::vector<uint8_t> REF_R32F = { 0x00, 0x00, 0x00, 0x3F,
+                                               0x00, 0x00, 0x80, 0x3F};
 
 TEST_CASE("Load.Png")
 {
@@ -106,6 +134,29 @@ TEST_CASE("Load.Tga")
   _LoadImage("4c.tga", REF_3C, ImgioFormat::Rgb8Unorm);
   _LoadImage("2c.tga", REF_2C, ImgioFormat::Rg8Unorm);
   _LoadImage("1c.tga", REF_1C, ImgioFormat::R8Unorm);
+}
+
+TEST_CASE("Load.Dds")
+{
+  _LoadImage("4c.dds", REF_3C_ALPHA, ImgioFormat::Rgba8Unorm);
+
+  ImgioImage bc1 = _LoadImageInfo("4c_bc1.dds");
+  CHECK_EQ(bc1.format, ImgioFormat::Bc1Unorm);
+  CHECK_EQ(bc1.width, 5u);
+  CHECK_EQ(bc1.height, 5u);
+  CHECK_EQ(bc1.data, REF_BC1);
+
+  ImgioImage bc7 = _LoadImageInfo("4c_bc7_srgb.dds");
+  CHECK_EQ(bc7.format, ImgioFormat::Bc7UnormSrgb);
+  CHECK_EQ(bc7.width, 4u);
+  CHECK_EQ(bc7.height, 4u);
+  CHECK_EQ(bc7.data, REF_BC7);
+
+  ImgioImage r32f = _LoadImageInfo("1c_r32f.dds");
+  CHECK_EQ(r32f.format, ImgioFormat::R32Float);
+  CHECK_EQ(r32f.width, 2u);
+  CHECK_EQ(r32f.height, 1u);
+  CHECK_EQ(r32f.data, REF_R32F);
 }
 
 // Channels are assigned to the output in canonical channel order (layer, well-known suffix

@@ -22,6 +22,7 @@
 #include "HdrDecoder.h"
 #include "TiffDecoder.h"
 #include "TgaDecoder.h"
+#include "DdsDecoder.h"
 
 #include <gtl/gb/Log.h>
 
@@ -55,15 +56,27 @@ namespace gtl
     case ImgioFormat::R8Unorm:
     case ImgioFormat::R16Float:
     case ImgioFormat::R32Float:
+    case ImgioFormat::Bc4Unorm:
+    case ImgioFormat::Bc4Snorm:
       return 1;
     case ImgioFormat::Rg8Unorm:
     case ImgioFormat::Rg16Float:
+    case ImgioFormat::Bc5Unorm:
+    case ImgioFormat::Bc5Snorm:
       return 2;
     case ImgioFormat::Rgb8Unorm:
     case ImgioFormat::Rgb16Float:
       return 3;
     case ImgioFormat::Rgba8Unorm:
     case ImgioFormat::Rgba16Float:
+    case ImgioFormat::Bc1Unorm:
+    case ImgioFormat::Bc1UnormSrgb:
+    case ImgioFormat::Bc2Unorm:
+    case ImgioFormat::Bc2UnormSrgb:
+    case ImgioFormat::Bc3Unorm:
+    case ImgioFormat::Bc3UnormSrgb:
+    case ImgioFormat::Bc7Unorm:
+    case ImgioFormat::Bc7UnormSrgb:
       return 4;
     default:
       GB_FATAL("image format without channel count");
@@ -97,6 +110,11 @@ namespace gtl
     if (r == ImgioError::UnsupportedEncoding)
     {
       r = ImgioTgaDecoder::decode(size, data, img);
+    }
+
+    if (r == ImgioError::UnsupportedEncoding)
+    {
+      r = ImgioDdsDecoder::decode(size, data, img);
     }
 
     return r;

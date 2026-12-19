@@ -370,6 +370,32 @@ namespace gtl
       return MTL::PixelFormatRGBA16Float;
     case CgpuImageFormat::R32Sfloat:
       return MTL::PixelFormatR32Float;
+    case CgpuImageFormat::R32G32B32A32Sfloat:
+      return MTL::PixelFormatRGBA32Float;
+    case CgpuImageFormat::Bc1Unorm:
+      return MTL::PixelFormatBC1_RGBA;
+    case CgpuImageFormat::Bc1UnormSrgb:
+      return MTL::PixelFormatBC1_RGBA_sRGB;
+    case CgpuImageFormat::Bc2Unorm:
+      return MTL::PixelFormatBC2_RGBA;
+    case CgpuImageFormat::Bc2UnormSrgb:
+      return MTL::PixelFormatBC2_RGBA_sRGB;
+    case CgpuImageFormat::Bc3Unorm:
+      return MTL::PixelFormatBC3_RGBA;
+    case CgpuImageFormat::Bc3UnormSrgb:
+      return MTL::PixelFormatBC3_RGBA_sRGB;
+    case CgpuImageFormat::Bc4Unorm:
+      return MTL::PixelFormatBC4_RUnorm;
+    case CgpuImageFormat::Bc4Snorm:
+      return MTL::PixelFormatBC4_RSnorm;
+    case CgpuImageFormat::Bc5Unorm:
+      return MTL::PixelFormatBC5_RGUnorm;
+    case CgpuImageFormat::Bc5Snorm:
+      return MTL::PixelFormatBC5_RGSnorm;
+    case CgpuImageFormat::Bc7Unorm:
+      return MTL::PixelFormatBC7_RGBAUnorm;
+    case CgpuImageFormat::Bc7UnormSrgb:
+      return MTL::PixelFormatBC7_RGBAUnorm_sRGB;
     default:
       GB_FATAL("unhandled image format");
     }
@@ -2196,8 +2222,11 @@ namespace gtl
     CGPU_RESOLVE_IMAGE(ctx, image, iimage);
 
     uint32_t bytesPerPixel = cgpuGetImageFormatBpp(iimage->format);
-    uint32_t srcBytesPerRow = iimage->width * bytesPerPixel;
-    uint32_t srcBytesPerImage = (iimage->depth == 1) ? 0 : (iimage->height * srcBytesPerRow);
+    uint32_t blockSize = cgpuGetImageFormatBlockSize(iimage->format);
+    uint32_t blockCountX = (iimage->width + blockSize - 1) / blockSize;
+    uint32_t blockCountY = (iimage->height + blockSize - 1) / blockSize;
+    uint32_t srcBytesPerRow = blockCountX * bytesPerPixel;
+    uint32_t srcBytesPerImage = (iimage->depth == 1) ? 0 : (blockCountY * srcBytesPerRow);
     MTL::Size srcSize(desc->texelExtentX, desc->texelExtentY, desc->texelExtentZ);
     uint32_t dstSlice = 0;
     uint32_t dstMipmapLevel = 0;
@@ -2234,14 +2263,17 @@ namespace gtl
     CGPU_RESOLVE_BUFFER(ctx, buffer, ibuffer);
 
     uint32_t bytesPerPixel = cgpuGetImageFormatBpp(iimage->format);
+    uint32_t blockSize = cgpuGetImageFormatBlockSize(iimage->format);
+    uint32_t blockCountX = (iimage->width + blockSize - 1) / blockSize;
+    uint32_t blockCountY = (iimage->height + blockSize - 1) / blockSize;
 
     MTL::Size srcSize(desc->texelExtentX, desc->texelExtentY, desc->texelExtentZ);
     uint32_t srcSlice = 0;
     uint32_t srcMipmapLevel = 0;
     MTL::Origin srcOrigin(desc->texelOffsetX, desc->texelOffsetY, desc->texelOffsetZ);
 
-    uint32_t dstBytesPerRow = iimage->width * bytesPerPixel;
-    uint32_t dstBytesPerImage = (iimage->depth == 1) ? 0 : (iimage->height * dstBytesPerRow);
+    uint32_t dstBytesPerRow = blockCountX * bytesPerPixel;
+    uint32_t dstBytesPerImage = (iimage->depth == 1) ? 0 : (blockCountY * dstBytesPerRow);
 
     MTL4::ComputeCommandEncoder* encoder = icommandBuffer->commandBuffer->computeCommandEncoder();
 

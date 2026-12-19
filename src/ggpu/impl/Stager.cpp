@@ -148,12 +148,12 @@ fail:
     return stage(src, size, copyFunc);
   }
 
-  bool GgpuStager::stageToImage(const uint8_t* src, uint64_t size, CgpuImage dst, uint32_t width, uint32_t height, uint32_t depth, uint32_t bpp)
+  bool GgpuStager::stageToImage(const uint8_t* src, uint64_t size, CgpuImage dst, uint32_t width, uint32_t height, uint32_t depth, uint32_t bpp, uint32_t blockSize)
   {
-    assert(size > 0 && width > 0 && height > 0 && bpp > 0);
+    assert(size > 0 && width > 0 && height > 0 && bpp > 0 && blockSize > 0);
 
     uint64_t halfSize = m_bufferSize / 2;
-    uint32_t rowCount = height;
+    uint32_t rowCount = (height + blockSize - 1) / blockSize;
     uint64_t rowSize = size / rowCount;
 
     rowSize = rowSize / bpp * bpp; // truncate for Vulkan alignment requirements
@@ -187,13 +187,16 @@ fail:
       uint32_t remainingRowCount = rowCount - rowsStaged;
       uint32_t copyRowCount = std::min(remainingRowCount, maxCopyRowCount);
 
-      auto copyFunc = [this, dst, rowsStaged, width, depth, copyRowCount](uint64_t srcOffset, [[maybe_unused]] uint64_t dstOffset, [[maybe_unused]] uint64_t size) {
+      auto copyFunc = [this, dst, rowsStaged, width, height, blockSize, depth, copyRowCount](uint64_t srcOffset, [[maybe_unused]] uint64_t dstOffset, [[maybe_unused]] uint64_t size) {
+        uint32_t texelOffsetY = rowsStaged * blockSize;
+        uint32_t texelExtentY = std::min(copyRowCount * blockSize, height - texelOffsetY);
+
         CgpuBufferImageCopyDesc desc;
         desc.bufferOffset = srcOffset; // Vulkan requirement: must be multiple of texel format
         desc.texelOffsetX = 0;
         desc.texelExtentX = width;
-        desc.texelOffsetY = rowsStaged;
-        desc.texelExtentY = copyRowCount;
+        desc.texelOffsetY = texelOffsetY;
+        desc.texelExtentY = texelExtentY;
         desc.texelOffsetZ = 0;
         desc.texelExtentZ = depth;
 

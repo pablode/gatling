@@ -46,6 +46,7 @@ namespace
   using namespace gtl;
 
   constexpr static const float BYTES_TO_MIB = 1.0f / (1024.0f * 1024.0f);
+  constexpr static const uint32_t BC_BLOCK_SIZE = 4;
 
   CgpuImageFormat _TranslateImageFormat(ImgioFormat format)
   {
@@ -66,8 +67,54 @@ namespace
       return CgpuImageFormat::R16G16B16A16Sfloat;
     case ImgioFormat::R32Float:
       return CgpuImageFormat::R32Sfloat;
+    case ImgioFormat::Bc1Unorm:
+      return CgpuImageFormat::Bc1Unorm;
+    case ImgioFormat::Bc1UnormSrgb:
+      return CgpuImageFormat::Bc1UnormSrgb;
+    case ImgioFormat::Bc2Unorm:
+      return CgpuImageFormat::Bc2Unorm;
+    case ImgioFormat::Bc2UnormSrgb:
+      return CgpuImageFormat::Bc2UnormSrgb;
+    case ImgioFormat::Bc3Unorm:
+      return CgpuImageFormat::Bc3Unorm;
+    case ImgioFormat::Bc3UnormSrgb:
+      return CgpuImageFormat::Bc3UnormSrgb;
+    case ImgioFormat::Bc4Unorm:
+      return CgpuImageFormat::Bc4Unorm;
+    case ImgioFormat::Bc4Snorm:
+      return CgpuImageFormat::Bc4Snorm;
+    case ImgioFormat::Bc5Unorm:
+      return CgpuImageFormat::Bc5Unorm;
+    case ImgioFormat::Bc5Snorm:
+      return CgpuImageFormat::Bc5Snorm;
+    case ImgioFormat::Bc7Unorm:
+      return CgpuImageFormat::Bc7Unorm;
+    case ImgioFormat::Bc7UnormSrgb:
+      return CgpuImageFormat::Bc7UnormSrgb;
     default:
       return CgpuImageFormat::Undefined;
+    }
+  }
+
+  bool _IsBlockCompressedFormat(ImgioFormat format)
+  {
+    switch (format)
+    {
+    case ImgioFormat::Bc1Unorm:
+    case ImgioFormat::Bc1UnormSrgb:
+    case ImgioFormat::Bc2Unorm:
+    case ImgioFormat::Bc2UnormSrgb:
+    case ImgioFormat::Bc3Unorm:
+    case ImgioFormat::Bc3UnormSrgb:
+    case ImgioFormat::Bc4Unorm:
+    case ImgioFormat::Bc4Snorm:
+    case ImgioFormat::Bc5Unorm:
+    case ImgioFormat::Bc5Snorm:
+    case ImgioFormat::Bc7Unorm:
+    case ImgioFormat::Bc7UnormSrgb:
+      return true;
+    default:
+      return false;
     }
   }
 
@@ -269,7 +316,7 @@ namespace
 
     assetReader.close(asset);
 
-    if (loadResult)
+    if (loadResult && !_IsBlockCompressedFormat(img->format))
     {
       _TryCompactConstantImage(*img);
     }
@@ -511,6 +558,19 @@ namespace gtl
 {
   GiTextureManager::ImageUploadInfo GiTextureManager::prepareImageUpload(const ImgioImage& imageData, bool keepHdr)
   {
+    if (_IsBlockCompressedFormat(imageData.format))
+    {
+      uint32_t bcPaddedWidth = (imageData.width + BC_BLOCK_SIZE - 1) / BC_BLOCK_SIZE * BC_BLOCK_SIZE;
+      uint32_t bcPaddedHeight = (imageData.height + BC_BLOCK_SIZE - 1) / BC_BLOCK_SIZE * BC_BLOCK_SIZE;
+
+      ImageUploadInfo uploadInfo;
+      uploadInfo.format = _TranslateImageFormat(imageData.format);
+      uploadInfo.width = bcPaddedWidth;
+      uploadInfo.height = bcPaddedHeight;
+      uploadInfo.size = imageData.size;
+      return uploadInfo;
+    }
+
     ImgioImage loweredImage;
     const ImgioImage* image = &imageData;
 
@@ -664,7 +724,7 @@ namespace gtl
     GiImagePtr image = makeImagePtr(destroyImmediately);
 
     bool creationSuccessful = cgpuCreateImage(m_ctx, createInfo, image.get()) &&
-                              m_stager.stageToImage(imageBytes, uploadInfo.size, *image, uploadInfo.width, uploadInfo.height, 1, cgpuGetImageFormatBpp(createInfo.format));
+                              m_stager.stageToImage(imageBytes, uploadInfo.size, *image, uploadInfo.width, uploadInfo.height, 1, cgpuGetImageFormatBpp(createInfo.format), cgpuGetImageFormatBlockSize(createInfo.format));
 
     if (!creationSuccessful)
     {
@@ -1009,3 +1069,4 @@ namespace gtl
     return true;
   }
 }
+

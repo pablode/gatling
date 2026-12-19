@@ -104,7 +104,20 @@ namespace gtl
     CgpuImageFormat::R8G8B8A8Unorm,
     CgpuImageFormat::R16G16Sfloat,
     CgpuImageFormat::R16G16B16A16Sfloat,
-    CgpuImageFormat::R32Sfloat
+    CgpuImageFormat::R32Sfloat,
+    CgpuImageFormat::R32G32B32A32Sfloat,
+    CgpuImageFormat::Bc1Unorm,
+    CgpuImageFormat::Bc1UnormSrgb,
+    CgpuImageFormat::Bc2Unorm,
+    CgpuImageFormat::Bc2UnormSrgb,
+    CgpuImageFormat::Bc3Unorm,
+    CgpuImageFormat::Bc3UnormSrgb,
+    CgpuImageFormat::Bc4Unorm,
+    CgpuImageFormat::Bc4Snorm,
+    CgpuImageFormat::Bc5Unorm,
+    CgpuImageFormat::Bc5Snorm,
+    CgpuImageFormat::Bc7Unorm,
+    CgpuImageFormat::Bc7UnormSrgb
   };
 
   /* Internal structures */
@@ -832,9 +845,13 @@ namespace gtl
 
     VkFormatFeatureFlags requiredFeatures = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
                                             VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
-                                            VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT |
-                                            VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
-                                            VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+                                            VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
+
+    if (cgpuGetImageFormatBlockSize(format) == 1)
+    {
+      requiredFeatures |= VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT |
+                          VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    }
 
     return (properties.optimalTilingFeatures & requiredFeatures) == requiredFeatures;
   }
@@ -963,6 +980,7 @@ namespace gtl
     CGPU_REQUIRE_FEATURE(features2.features, shaderSampledImageArrayDynamicIndexing);
     CGPU_REQUIRE_FEATURE(features2.features, shaderInt16);
     CGPU_REQUIRE_FEATURE(features2.features, shaderInt64);
+    CGPU_REQUIRE_FEATURE(features2.features, textureCompressionBC);
 #undef CGPU_REQUIRE_FEATURE
 
     for (CgpuImageFormat format : CGPU_REQUIRED_IMAGE_FORMATS)

@@ -35,8 +35,46 @@ namespace gtl
       return 4;
     case CgpuImageFormat::R16G16B16A16Sfloat:
       return 8;
+    case CgpuImageFormat::R32G32B32A32Sfloat:
+      return 16;
+    case CgpuImageFormat::Bc1Unorm:
+    case CgpuImageFormat::Bc1UnormSrgb:
+    case CgpuImageFormat::Bc4Unorm:
+    case CgpuImageFormat::Bc4Snorm:
+      return 8;
+    case CgpuImageFormat::Bc2Unorm:
+    case CgpuImageFormat::Bc2UnormSrgb:
+    case CgpuImageFormat::Bc3Unorm:
+    case CgpuImageFormat::Bc3UnormSrgb:
+    case CgpuImageFormat::Bc5Unorm:
+    case CgpuImageFormat::Bc5Snorm:
+    case CgpuImageFormat::Bc7Unorm:
+    case CgpuImageFormat::Bc7UnormSrgb:
+      return 16;
     default:
       GB_FATAL("unhandled image format");
+    }
+  }
+
+  uint32_t cgpuGetImageFormatBlockSize(CgpuImageFormat format)
+  {
+    switch (format)
+    {
+    case CgpuImageFormat::Bc1Unorm:
+    case CgpuImageFormat::Bc1UnormSrgb:
+    case CgpuImageFormat::Bc2Unorm:
+    case CgpuImageFormat::Bc2UnormSrgb:
+    case CgpuImageFormat::Bc3Unorm:
+    case CgpuImageFormat::Bc3UnormSrgb:
+    case CgpuImageFormat::Bc4Unorm:
+    case CgpuImageFormat::Bc4Snorm:
+    case CgpuImageFormat::Bc5Unorm:
+    case CgpuImageFormat::Bc5Snorm:
+    case CgpuImageFormat::Bc7Unorm:
+    case CgpuImageFormat::Bc7UnormSrgb:
+      return 4;
+    default:
+      return 1;
     }
   }
 }
