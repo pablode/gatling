@@ -253,7 +253,7 @@ namespace gtl
   {
     VkInstance instance;
 
-    CgpuIDevice idevice;
+    std::unique_ptr<CgpuIDevice> idevice;
     std::unique_ptr<GbThreadPool> threadPool;
 
     GbLinearDataStore<CgpuIBuffer, 16> ibufferStore;
@@ -1041,7 +1041,7 @@ namespace gtl
 #undef CGPU_PRINT_FEATURE
   }
 
-  static bool cgpuCreateIDevice(VkInstance instance, bool debugUtilsEnabled, CgpuIDevice* idevice)
+  static std::unique_ptr<CgpuIDevice> cgpuCreateIDevice(VkInstance instance, bool debugUtilsEnabled)
   {
     // query & sort devices
     CgpuCandidateVector candidates = cgpuQueryDeviceCandidates(instance, debugUtilsEnabled);
@@ -1049,7 +1049,7 @@ namespace gtl
     if (candidates.empty())
     {
       GB_ERROR("no GPUs found");
-      return false;
+      return nullptr;
     }
 
     std::sort(candidates.begin(), candidates.end(), [](const CgpuDeviceCandidatePtr& a, const CgpuDeviceCandidatePtr& b) {
@@ -1084,7 +1084,7 @@ namespace gtl
     if (candidates[deviceIndex]->score == 0)
     {
       GB_ERROR("GPU not suitable");
-      return false;
+      return nullptr;
     }
 
     const CgpuDeviceCandidate& candidate = *candidates[deviceIndex];
@@ -1121,7 +1121,7 @@ namespace gtl
     cgpuPrintEnabledFeatures(candidate.features, candidate.internalFeatures);
 
     // create device
-    *idevice = {};
+    std::unique_ptr<CgpuIDevice> idevice = std::make_unique<CgpuIDevice>();
 
     idevice->physicalDevice = candidate.device;
 
@@ -1164,7 +1164,8 @@ namespace gtl
     );
     if (result != VK_SUCCESS)
     {
-      CGPU_RETURN_ERROR("failed to create device");
+      CGPU_LOG_ERROR("failed to create device");
+      return nullptr;
     }
 
     volkLoadDeviceTable(&idevice->table, idevice->logicalDevice);
@@ -1234,7 +1235,8 @@ namespace gtl
     {
       idevice->table.vkDestroyDevice(idevice->logicalDevice, nullptr);
 
-      CGPU_RETURN_ERROR("failed to create vma allocator");
+      CGPU_LOG_ERROR("failed to create vma allocator");
+      return nullptr;
     }
 
     VkMemoryPropertyFlags asScratchMemoryProperties = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
@@ -1254,7 +1256,8 @@ namespace gtl
       vmaDestroyAllocator(idevice->allocator);
       idevice->table.vkDestroyDevice(idevice->logicalDevice, nullptr);
 
-      CGPU_RETURN_ERROR("failed to create AS scratch memory pool");
+      CGPU_LOG_ERROR("failed to create AS scratch memory pool");
+      return nullptr;
     }
 
     vmaSetPoolName(idevice->allocator, idevice->asScratchMemoryPool, "[AS scratch memory pool]");
@@ -1283,23 +1286,23 @@ namespace gtl
 
     idevice->pipelineCacheMutex = std::make_unique<std::mutex>();
 
-    return true;
+    return idevice;
   }
 
-  static void cgpuDestroyIDevice(CgpuContext* ctx, CgpuIDevice* idevice)
+  static void cgpuDestroyIDevice(CgpuIDevice& idevice)
   {
-    idevice->table.vkDeviceWaitIdle(idevice->logicalDevice);
+    idevice.table.vkDeviceWaitIdle(idevice.logicalDevice);
 
-    cgpuDestroyMemoryPool(idevice->allocator, idevice->asScratchMemoryPool);
+    cgpuDestroyMemoryPool(idevice.allocator, idevice.asScratchMemoryPool);
 
-    if (idevice->pipelineCache != VK_NULL_HANDLE)
+    if (idevice.pipelineCache != VK_NULL_HANDLE)
     {
-      idevice->table.vkDestroyPipelineCache(idevice->logicalDevice, idevice->pipelineCache, nullptr);
+      idevice.table.vkDestroyPipelineCache(idevice.logicalDevice, idevice.pipelineCache, nullptr);
     }
 
-    vmaDestroyAllocator(idevice->allocator);
+    vmaDestroyAllocator(idevice.allocator);
 
-    idevice->table.vkDestroyDevice(idevice->logicalDevice, nullptr);
+    idevice.table.vkDestroyDevice(idevice.logicalDevice, nullptr);
   }
 
   CgpuContext* cgpuCreateContext(CgpuContextCreateInfo createInfo)
@@ -1410,8 +1413,8 @@ namespace gtl
 
     volkLoadInstanceOnly(instance);
 
-    CgpuIDevice idevice;
-    if (!cgpuCreateIDevice(instance, debugUtilsEnabled, &idevice))
+    std::unique_ptr<CgpuIDevice> idevice = cgpuCreateIDevice(instance, debugUtilsEnabled);
+    if (!idevice)
     {
       vkDestroyInstance(instance, nullptr);
       return nullptr;
@@ -1419,12 +1422,11 @@ namespace gtl
 
     uint32_t threadCount = GbThreadPool::GetRecommendedThreadCount();
 
-    CgpuContext* ctx = new CgpuContext {
-      .instance = instance,
-      .idevice = std::move(idevice),
-      .threadPool = std::make_unique<GbThreadPool>(threadCount),
-      .debugUtilsEnabled = debugUtilsEnabled
-    };
+    CgpuContext* ctx = new CgpuContext {};
+    ctx->instance = instance;
+    ctx->idevice = std::move(idevice);
+    ctx->debugUtilsEnabled = debugUtilsEnabled;
+    ctx->threadPool = std::make_unique<GbThreadPool>(threadCount);
 
     return ctx;
   }
@@ -1433,12 +1435,14 @@ namespace gtl
   {
     ctx->threadPool.reset();
 
-    cgpuDestroyIDevice(ctx, &ctx->idevice);
+    cgpuDestroyIDevice(*ctx->idevice);
+    ctx->idevice.reset();
+
     vkDestroyInstance(ctx->instance, nullptr);
     delete ctx;
   }
 
-  static void cgpuCreatePipelineLayout(CgpuIDevice* idevice,
+  static void cgpuCreatePipelineLayout(CgpuIDevice& idevice,
                                        VkDescriptorSetLayout* descriptorSetLayouts,
                                        uint32_t descriptorSetCount,
                                        CgpuIShader* ishader,
@@ -1455,15 +1459,15 @@ namespace gtl
       .pPushConstantRanges = nullptr
     };
 
-    VkResult result = idevice->table.vkCreatePipelineLayout(idevice->logicalDevice,
-                                                            &pipelineLayoutCreateInfo,
-                                                            nullptr,
-                                                            pipelineLayout);
+    VkResult result = idevice.table.vkCreatePipelineLayout(idevice.logicalDevice,
+                                                           &pipelineLayoutCreateInfo,
+                                                           nullptr,
+                                                           pipelineLayout);
 
     CGPU_VK_CHK(result, "failed to create pipeline layout");
   }
 
-  static void cgpuCreatePipelineDescriptorSet(CgpuIDevice* idevice,
+  static void cgpuCreatePipelineDescriptorSet(CgpuIDevice& idevice,
                                               const std::vector<CgpuShaderReflectionBinding>& bindings,
                                               VkShaderStageFlags stageFlags,
                                               VkDescriptorPool& descriptorPool,
@@ -1518,8 +1522,8 @@ namespace gtl
       .pBindings = descriptorSetLayoutBindings.data(),
     };
 
-    VkResult result = idevice->table.vkCreateDescriptorSetLayout(
-      idevice->logicalDevice,
+    VkResult result = idevice.table.vkCreateDescriptorSetLayout(
+      idevice.logicalDevice,
       &descriptorSetLayoutCreateInfo,
       nullptr,
       &descriptorSetLayout
@@ -1528,7 +1532,7 @@ namespace gtl
     CGPU_VK_CHK(result, "failed to create descriptor set layout");
   }
 
-  static void cgpuCreatePipelineDescriptorSets(CgpuIDevice* idevice,
+  static void cgpuCreatePipelineDescriptorSets(CgpuIDevice& idevice,
                                                CgpuIShader* ishader,
                                                VkShaderStageFlags stageFlags,
                                                VkDescriptorPool& descriptorPool,
@@ -1551,13 +1555,14 @@ namespace gtl
     }
   }
 
-  static void cgpuCreateRtPipelineLibrary(CgpuIDevice* idevice,
+  static void cgpuCreateRtPipelineLibrary(CgpuContext* ctx,
                                           const VkShaderModuleCreateInfo& moduleCreateInfo,
                                           CgpuIShader* ishader,
                                           VkShaderStageFlags stageFlags,
                                           uint32_t maxRayPayloadSize,
                                           uint32_t maxRayHitAttributeSize)
   {
+    CgpuIDevice& idevice = *ctx->idevice;
     CgpuIPipelineLibrary& library = ishader->pipelineLibrary;
 
     cgpuCreatePipelineDescriptorSets(
@@ -1607,12 +1612,12 @@ namespace gtl
 
     VkResult result;
     {
-      std::lock_guard<std::mutex> lock(*idevice->pipelineCacheMutex);
+      std::lock_guard<std::mutex> lock(*idevice.pipelineCacheMutex);
 
-      result = idevice->table.vkCreateRayTracingPipelinesKHR(
-          idevice->logicalDevice,
+      result = idevice.table.vkCreateRayTracingPipelinesKHR(
+          idevice.logicalDevice,
           VK_NULL_HANDLE,
-          idevice->pipelineCache,
+          idevice.pipelineCache,
           1,
           &rtPipelineCreateInfo,
           nullptr,
@@ -1626,7 +1631,7 @@ namespace gtl
                                const CgpuShaderCreateInfo& createInfo,
                                CgpuIShader* ishader)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
     ishader->stageFlags = (VkShaderStageFlagBits) createInfo.stageFlags;
 
@@ -1653,10 +1658,10 @@ namespace gtl
      .pCode = (uint32_t*) createInfo.source,
     };
 
-    if (!idevice->internalFeatures.pipelineLibraries || createInfo.stageFlags == CgpuShaderStage::Compute)
+    if (!idevice.internalFeatures.pipelineLibraries || createInfo.stageFlags == CgpuShaderStage::Compute)
     {
-      VkResult result = idevice->table.vkCreateShaderModule(
-        idevice->logicalDevice,
+      VkResult result = idevice.table.vkCreateShaderModule(
+        idevice.logicalDevice,
         &moduleCreateInfo,
         nullptr,
         &ishader->module
@@ -1666,13 +1671,13 @@ namespace gtl
 
       if (ctx->debugUtilsEnabled && createInfo.debugName)
       {
-        cgpuSetObjectName(idevice->logicalDevice, VK_OBJECT_TYPE_SHADER_MODULE,
+        cgpuSetObjectName(idevice.logicalDevice, VK_OBJECT_TYPE_SHADER_MODULE,
                           (uint64_t) ishader->module, createInfo.debugName);
       }
     }
     else
     {
-      cgpuCreateRtPipelineLibrary(idevice, moduleCreateInfo, ishader, ishader->stageFlags,
+      cgpuCreateRtPipelineLibrary(ctx, moduleCreateInfo, ishader, ishader->stageFlags,
                                   createInfo.maxRayPayloadSize, createInfo.maxRayHitAttributeSize);
     }
   }
@@ -1719,36 +1724,36 @@ namespace gtl
 
   void cgpuDestroyShader(CgpuContext* ctx, CgpuShader shader)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
     CGPU_RESOLVE_SHADER(ctx, shader, ishader);
 
     const CgpuIPipelineLibrary& library = ishader->pipelineLibrary;
-    idevice->table.vkDestroyPipeline(idevice->logicalDevice, library.pipeline, nullptr);
-    idevice->table.vkDestroyPipelineLayout(idevice->logicalDevice, library.layout, nullptr);
+    idevice.table.vkDestroyPipeline(idevice.logicalDevice, library.pipeline, nullptr);
+    idevice.table.vkDestroyPipelineLayout(idevice.logicalDevice, library.layout, nullptr);
     for (uint32_t i = 0; i < library.descriptorSetCount; i++)
     {
-      idevice->table.vkDestroyDescriptorSetLayout(idevice->logicalDevice, library.descriptorSetLayouts[i], nullptr);
+      idevice.table.vkDestroyDescriptorSetLayout(idevice.logicalDevice, library.descriptorSetLayouts[i], nullptr);
     }
-    idevice->table.vkDestroyDescriptorPool(idevice->logicalDevice, library.descriptorPool, nullptr);
+    idevice.table.vkDestroyDescriptorPool(idevice.logicalDevice, library.descriptorPool, nullptr);
 
     if (ishader->module != VK_NULL_HANDLE)
     {
-      idevice->table.vkDestroyShaderModule(idevice->logicalDevice, ishader->module, nullptr);
+      idevice.table.vkDestroyShaderModule(idevice.logicalDevice, ishader->module, nullptr);
     }
 
     ctx->ishaderStore.free(shader.handle);
   }
 
-  static void cgpuDestroyIBuffer(CgpuIDevice* idevice, CgpuIBuffer* ibuffer)
+  static void cgpuDestroyIBuffer(CgpuIDevice& idevice, CgpuIBuffer* ibuffer)
   {
     if (ibuffer->cpuPtr)
     {
-      vmaUnmapMemory(idevice->allocator, ibuffer->allocation);
+      vmaUnmapMemory(idevice.allocator, ibuffer->allocation);
     }
-    vmaDestroyBuffer(idevice->allocator, ibuffer->buffer, ibuffer->allocation);
+    vmaDestroyBuffer(idevice.allocator, ibuffer->buffer, ibuffer->allocation);
   }
 
-  static bool cgpuCreateIBuffer(CgpuIDevice* idevice,
+  static bool cgpuCreateIBuffer(CgpuIDevice& idevice,
                                 CgpuBufferUsage usage,
                                 CgpuMemoryProperties memoryProperties,
                                 uint64_t size,
@@ -1761,7 +1766,7 @@ namespace gtl
 
     uint64_t newSize = cgpuAlign(size, BASE_ALIGNMENT); // required for vkCmdFillBuffer to clear whole range
 
-    if (idevice->features.sharedMemory)
+    if (idevice.features.sharedMemory)
     {
       memoryProperties |= CgpuMemoryProperties::HostVisible;
     }
@@ -1789,7 +1794,7 @@ namespace gtl
     allocCreateInfo.pool = memoryPool;
     allocCreateInfo.priority = priority;
 
-    size_t mmapAlign = idevice->internalProperties.minMemoryMapAlignment;
+    size_t mmapAlign = idevice.internalProperties.minMemoryMapAlignment;
 
     if (bool(memoryProperties & CgpuMemoryProperties::HostVisible) && alignment < mmapAlign)
     {
@@ -1799,7 +1804,7 @@ namespace gtl
     size_t newAlignment = cgpuAlign(alignment, BASE_ALIGNMENT);
 
     VkResult result = vmaCreateBufferWithAlignment(
-      idevice->allocator,
+      idevice.allocator,
       &bufferInfo,
       &allocCreateInfo,
       newAlignment,
@@ -1815,7 +1820,7 @@ namespace gtl
 
     if (debugName)
     {
-      vmaSetAllocationName(idevice->allocator, ibuffer->allocation, debugName);
+      vmaSetAllocationName(idevice.allocator, ibuffer->allocation, debugName);
     }
 
     if (bool(usage & CgpuBufferUsage::ShaderDeviceAddress))
@@ -1826,11 +1831,11 @@ namespace gtl
         .buffer = ibuffer->buffer,
       };
 
-      ibuffer->gpuAddress = idevice->table.vkGetBufferDeviceAddressKHR(idevice->logicalDevice, &addressInfo);
+      ibuffer->gpuAddress = idevice.table.vkGetBufferDeviceAddressKHR(idevice.logicalDevice, &addressInfo);
     }
 
     if (bool(memoryProperties & CgpuMemoryProperties::HostVisible) &&
-        vmaMapMemory(idevice->allocator, ibuffer->allocation, &ibuffer->cpuPtr) != VK_SUCCESS)
+        vmaMapMemory(idevice.allocator, ibuffer->allocation, &ibuffer->cpuPtr) != VK_SUCCESS)
     {
       cgpuDestroyIBuffer(idevice, ibuffer);
       CGPU_RETURN_ERROR("failed to map buffer memory");
@@ -1845,7 +1850,7 @@ namespace gtl
                         CgpuBufferCreateInfo createInfo,
                         CgpuBuffer* buffer)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
     uint64_t handle = ctx->ibufferStore.allocate();
 
@@ -1862,7 +1867,7 @@ namespace gtl
 
     if (ctx->debugUtilsEnabled && createInfo.debugName)
     {
-      cgpuSetObjectName(idevice->logicalDevice, VK_OBJECT_TYPE_BUFFER, (uint64_t) ibuffer->buffer, createInfo.debugName);
+      cgpuSetObjectName(idevice.logicalDevice, VK_OBJECT_TYPE_BUFFER, (uint64_t) ibuffer->buffer, createInfo.debugName);
     }
 
     buffer->handle = handle;
@@ -1871,7 +1876,7 @@ namespace gtl
 
   void cgpuDestroyBuffer(CgpuContext* ctx, CgpuBuffer buffer)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
     CGPU_RESOLVE_BUFFER(ctx, buffer, ibuffer);
 
     cgpuDestroyIBuffer(idevice, ibuffer);
@@ -1897,7 +1902,7 @@ namespace gtl
                        CgpuImageCreateInfo createInfo,
                        CgpuImage* image)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
     uint64_t handle = ctx->iimageStore.allocate();
 
@@ -1929,7 +1934,7 @@ namespace gtl
     allocationCreateInfo.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 
     VkResult result = vmaCreateImage(
-      idevice->allocator,
+      idevice.allocator,
       &imageCreateInfo,
       &allocationCreateInfo,
       &iimage->image,
@@ -1945,11 +1950,11 @@ namespace gtl
 
     if (createInfo.debugName)
     {
-      vmaSetAllocationName(idevice->allocator, iimage->allocation, createInfo.debugName);
+      vmaSetAllocationName(idevice.allocator, iimage->allocation, createInfo.debugName);
     }
 
     VmaAllocationInfo allocationInfo;
-    vmaGetAllocationInfo(idevice->allocator, iimage->allocation, &allocationInfo);
+    vmaGetAllocationInfo(idevice.allocator, iimage->allocation, &allocationInfo);
 
     iimage->size = allocationInfo.size;
 
@@ -1975,22 +1980,22 @@ namespace gtl
       },
     };
 
-    result = idevice->table.vkCreateImageView(
-      idevice->logicalDevice,
+    result = idevice.table.vkCreateImageView(
+      idevice.logicalDevice,
       &imageViewCreateInfo,
       nullptr,
       &iimage->imageView
     );
     if (result != VK_SUCCESS)
     {
-      vmaDestroyImage(idevice->allocator, iimage->image, iimage->allocation);
+      vmaDestroyImage(idevice.allocator, iimage->image, iimage->allocation);
       ctx->iimageStore.free(handle);
       CGPU_RETURN_ERROR("failed to create image view");
     }
 
     if (ctx->debugUtilsEnabled && createInfo.debugName)
     {
-      cgpuSetObjectName(idevice->logicalDevice, VK_OBJECT_TYPE_IMAGE, (uint64_t) iimage->image, createInfo.debugName);
+      cgpuSetObjectName(idevice.logicalDevice, VK_OBJECT_TYPE_IMAGE, (uint64_t) iimage->image, createInfo.debugName);
     }
 
     iimage->width = createInfo.width;
@@ -2005,16 +2010,16 @@ namespace gtl
 
   void cgpuDestroyImage(CgpuContext* ctx, CgpuImage image)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
     CGPU_RESOLVE_IMAGE(ctx, image, iimage);
 
-    idevice->table.vkDestroyImageView(
-      idevice->logicalDevice,
+    idevice.table.vkDestroyImageView(
+      idevice.logicalDevice,
       iimage->imageView,
       nullptr
     );
 
-    vmaDestroyImage(idevice->allocator, iimage->image, iimage->allocation);
+    vmaDestroyImage(idevice.allocator, iimage->image, iimage->allocation);
 
     ctx->iimageStore.free(image.handle);
   }
@@ -2024,7 +2029,7 @@ namespace gtl
                          CgpuSamplerCreateInfo createInfo,
                          CgpuSampler* sampler)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
     uint64_t handle = ctx->isamplerStore.allocate();
 
@@ -2056,8 +2061,8 @@ namespace gtl
       .unnormalizedCoordinates = VK_FALSE,
     };
 
-    VkResult result = idevice->table.vkCreateSampler(
-      idevice->logicalDevice,
+    VkResult result = idevice.table.vkCreateSampler(
+      idevice.logicalDevice,
       &samplerCreateInfo,
       nullptr,
       &isampler->sampler
@@ -2075,15 +2080,15 @@ namespace gtl
 
   void cgpuDestroySampler(CgpuContext* ctx, CgpuSampler sampler)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
     CGPU_RESOLVE_SAMPLER(ctx, sampler, isampler);
 
-    idevice->table.vkDestroySampler(idevice->logicalDevice, isampler->sampler, nullptr);
+    idevice.table.vkDestroySampler(idevice.logicalDevice, isampler->sampler, nullptr);
 
     ctx->isamplerStore.free(sampler.handle);
   }
 
-  static void cgpuCreatePipelineDescriptors(CgpuIDevice* idevice,
+  static void cgpuCreatePipelineDescriptors(CgpuIDevice& idevice,
                                             CgpuIShader* ishader,
                                             VkShaderStageFlags stageFlags,
                                             CgpuIPipeline* ipipeline)
@@ -2179,8 +2184,8 @@ namespace gtl
       .pPoolSizes = poolSizes
     };
 
-    VkResult result = idevice->table.vkCreateDescriptorPool(
-      idevice->logicalDevice,
+    VkResult result = idevice.table.vkCreateDescriptorPool(
+      idevice.logicalDevice,
       &descriptorPoolCreateInfo,
       nullptr,
       &ipipeline->descriptorPool
@@ -2192,7 +2197,7 @@ namespace gtl
                                  CgpuComputePipelineCreateInfo createInfo,
                                  CgpuPipeline* pipeline)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
     CGPU_RESOLVE_SHADER(ctx, createInfo.shader, ishader);
 
     uint64_t handle = ctx->ipipelineStore.allocate();
@@ -2226,11 +2231,11 @@ namespace gtl
 
     VkResult result;
     {
-      std::lock_guard<std::mutex> lock(*idevice->pipelineCacheMutex);
+      std::lock_guard<std::mutex> lock(*idevice.pipelineCacheMutex);
 
-      result = idevice->table.vkCreateComputePipelines(
-        idevice->logicalDevice,
-        idevice->pipelineCache,
+      result = idevice.table.vkCreateComputePipelines(
+        idevice.logicalDevice,
+        idevice.pipelineCache,
         1,
         &pipelineCreateInfo,
         nullptr,
@@ -2241,7 +2246,7 @@ namespace gtl
 
     if (ctx->debugUtilsEnabled && createInfo.debugName)
     {
-      cgpuSetObjectName(idevice->logicalDevice, VK_OBJECT_TYPE_PIPELINE, (uint64_t) ipipeline->pipeline, createInfo.debugName);
+      cgpuSetObjectName(idevice.logicalDevice, VK_OBJECT_TYPE_PIPELINE, (uint64_t) ipipeline->pipeline, createInfo.debugName);
     }
 
     ipipeline->bindPoint = VK_PIPELINE_BIND_POINT_COMPUTE;
@@ -2252,7 +2257,7 @@ namespace gtl
   // TODO: refactor, possibily move into user space
   static bool cgpuCopyMemoryToBuffer(CgpuContext* ctx, const uint8_t* data, uint64_t size, CgpuBuffer dstBuffer)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
     CgpuIBuffer istagingBuffer;
     if (!cgpuCreateIBuffer(idevice,
@@ -2275,7 +2280,7 @@ namespace gtl
     CGPU_RESOLVE_BUFFER(ctx, dstBuffer, idstBuffer);
 
     VkBufferCopy region = { 0, 0, size };
-    idevice->table.vkCmdCopyBuffer(
+    idevice.table.vkCmdCopyBuffer(
       icommandBuffer->commandBuffer,
       istagingBuffer.buffer,
       idstBuffer->buffer,
@@ -2308,9 +2313,9 @@ namespace gtl
                                       uint32_t missShaderCount,
                                       const std::vector<uint32_t>& hitGroupIndices)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
-    const CgpuIDeviceProperties& properties = idevice->internalProperties;
+    const CgpuIDeviceProperties& properties = idevice.internalProperties;
 
     uint32_t hitGroupCount = (uint32_t) hitGroupIndices.size();
     uint32_t handleSize = properties.shaderGroupHandleSize;
@@ -2327,8 +2332,8 @@ namespace gtl
     uint32_t dataSize = handleSize * groupCount;
 
     std::vector<uint8_t> handleData(dataSize);
-    VkResult result = idevice->table.vkGetRayTracingShaderGroupHandlesKHR(
-      idevice->logicalDevice,
+    VkResult result = idevice.table.vkGetRayTracingShaderGroupHandlesKHR(
+      idevice.logicalDevice,
       ipipeline->pipeline,
       firstGroup,
       groupCount,
@@ -2397,7 +2402,7 @@ namespace gtl
                             CgpuRtPipelineCreateInfo createInfo,
                             CgpuPipeline* pipeline)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
     uint64_t handle = ctx->ipipelineStore.allocate();
 
@@ -2475,7 +2480,7 @@ namespace gtl
     std::vector<VkPipelineShaderStageCreateInfo> stages;
 
     uint32_t groupCount = (uint32_t) groups.size();
-    if (idevice->internalFeatures.pipelineLibraries)
+    if (idevice.internalFeatures.pipelineLibraries)
     {
       libraries.reserve(groupCount * 2);
 
@@ -2578,8 +2583,8 @@ namespace gtl
         .groupCount = (uint32_t) groups.size(),
         .pGroups = groups.data(),
         .maxPipelineRayRecursionDepth = 1,
-        .pLibraryInfo = idevice->internalFeatures.pipelineLibraries ? &libraryCreateInfo : nullptr,
-        .pLibraryInterface = idevice->internalFeatures.pipelineLibraries ? &interfaceCreateInfo : nullptr,
+        .pLibraryInfo = idevice.internalFeatures.pipelineLibraries ? &libraryCreateInfo : nullptr,
+        .pLibraryInterface = idevice.internalFeatures.pipelineLibraries ? &interfaceCreateInfo : nullptr,
         .pDynamicState = nullptr,
         .layout = ipipeline->layout,
         .basePipelineHandle = VK_NULL_HANDLE,
@@ -2588,12 +2593,12 @@ namespace gtl
 
       VkResult result;
       {
-        std::lock_guard<std::mutex> lock(*idevice->pipelineCacheMutex);
+        std::lock_guard<std::mutex> lock(*idevice.pipelineCacheMutex);
 
-        result = idevice->table.vkCreateRayTracingPipelinesKHR(
-          idevice->logicalDevice,
+        result = idevice.table.vkCreateRayTracingPipelinesKHR(
+          idevice.logicalDevice,
           VK_NULL_HANDLE,
-          idevice->pipelineCache,
+          idevice.pipelineCache,
           1,
           &rtPipelineCreateInfo,
           nullptr,
@@ -2609,7 +2614,7 @@ namespace gtl
 
       if (ctx->debugUtilsEnabled && createInfo.debugName)
       {
-        cgpuSetObjectName(idevice->logicalDevice, VK_OBJECT_TYPE_PIPELINE, (uint64_t) ipipeline->pipeline, createInfo.debugName);
+        cgpuSetObjectName(idevice.logicalDevice, VK_OBJECT_TYPE_PIPELINE, (uint64_t) ipipeline->pipeline, createInfo.debugName);
       }
 
       pipeline->handle = handle;
@@ -2618,7 +2623,7 @@ namespace gtl
 
   void cgpuDestroyPipeline(CgpuContext* ctx, CgpuPipeline pipeline)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
     CGPU_RESOLVE_PIPELINE(ctx, pipeline, ipipeline);
 
     if (ipipeline->bindPoint == VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR)
@@ -2626,12 +2631,12 @@ namespace gtl
       cgpuDestroyBuffer(ctx, ipipeline->sbt);
     }
 
-    idevice->table.vkDestroyDescriptorPool(idevice->logicalDevice, ipipeline->descriptorPool, nullptr);
-    idevice->table.vkDestroyPipeline(idevice->logicalDevice, ipipeline->pipeline, nullptr);
-    idevice->table.vkDestroyPipelineLayout(idevice->logicalDevice, ipipeline->layout, nullptr);
+    idevice.table.vkDestroyDescriptorPool(idevice.logicalDevice, ipipeline->descriptorPool, nullptr);
+    idevice.table.vkDestroyPipeline(idevice.logicalDevice, ipipeline->pipeline, nullptr);
+    idevice.table.vkDestroyPipelineLayout(idevice.logicalDevice, ipipeline->layout, nullptr);
     for (uint32_t i = 0; i < ipipeline->descriptorSetCount; i++)
     {
-      idevice->table.vkDestroyDescriptorSetLayout(idevice->logicalDevice, ipipeline->descriptorSetLayouts[i], nullptr);
+      idevice.table.vkDestroyDescriptorSetLayout(idevice.logicalDevice, ipipeline->descriptorSetLayouts[i], nullptr);
     }
     ctx->ipipelineStore.free(pipeline.handle);
   }
@@ -2643,7 +2648,7 @@ namespace gtl
                                       CgpuIBuffer* iasBuffer,
                                       VkAccelerationStructureKHR* as)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
     // Get AS size
     VkAccelerationStructureBuildGeometryInfoKHR asBuildGeomInfo = {
@@ -2670,11 +2675,11 @@ namespace gtl
       .buildScratchSize = 0, // output
     };
 
-    idevice->table.vkGetAccelerationStructureBuildSizesKHR(idevice->logicalDevice,
-                                                           VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
-                                                           &asBuildGeomInfo,
-                                                           &primitiveCount,
-                                                           &asBuildSizesInfo);
+    idevice.table.vkGetAccelerationStructureBuildSizesKHR(idevice.logicalDevice,
+                                                          VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
+                                                          &asBuildGeomInfo,
+                                                          &primitiveCount,
+                                                          &asBuildSizesInfo);
 
     // Create AS buffer & AS object
     if (!cgpuCreateIBuffer(idevice,
@@ -2697,7 +2702,7 @@ namespace gtl
       .deviceAddress = 0, // used for capture-replay feature
     };
 
-    if (idevice->table.vkCreateAccelerationStructureKHR(idevice->logicalDevice, &asCreateInfo, nullptr, as) != VK_SUCCESS)
+    if (idevice.table.vkCreateAccelerationStructureKHR(idevice.logicalDevice, &asCreateInfo, nullptr, as) != VK_SUCCESS)
     {
       cgpuDestroyIBuffer(idevice, iasBuffer);
       CGPU_RETURN_ERROR("failed to create Vulkan AS object");
@@ -2709,12 +2714,12 @@ namespace gtl
                            CgpuBufferUsage::Storage | CgpuBufferUsage::ShaderDeviceAddress,
                            CgpuMemoryProperties::DeviceLocal,
                            asBuildSizesInfo.buildScratchSize,
-                           idevice->internalProperties.minAccelerationStructureScratchOffsetAlignment,
+                           idevice.internalProperties.minAccelerationStructureScratchOffsetAlignment,
                            &iscratchBuffer, "[AS scratch buffer]",
-                           idevice->asScratchMemoryPool))
+                           idevice.asScratchMemoryPool))
     {
       cgpuDestroyIBuffer(idevice, iasBuffer);
-      idevice->table.vkDestroyAccelerationStructureKHR(idevice->logicalDevice, *as, nullptr);
+      idevice.table.vkDestroyAccelerationStructureKHR(idevice.logicalDevice, *as, nullptr);
       CGPU_RETURN_ERROR("failed to create AS scratch buffer");
     }
 
@@ -2738,7 +2743,7 @@ namespace gtl
     CGPU_RESOLVE_COMMAND_BUFFER(ctx, commandBuffer, icommandBuffer);
 
     // Build AS on device
-    idevice->table.vkCmdBuildAccelerationStructuresKHR(icommandBuffer->commandBuffer, 1, &asBuildGeomInfo, &asBuildRangeInfoPtr);
+    idevice.table.vkCmdBuildAccelerationStructuresKHR(icommandBuffer->commandBuffer, 1, &asBuildGeomInfo, &asBuildRangeInfoPtr);
     cgpuEndCommandBuffer(ctx, commandBuffer);
 
     CgpuSemaphore semaphore;
@@ -2746,7 +2751,7 @@ namespace gtl
     {
       cgpuDestroyIBuffer(idevice, iasBuffer);
       cgpuDestroyIBuffer(idevice, &iscratchBuffer);
-      idevice->table.vkDestroyAccelerationStructureKHR(idevice->logicalDevice, *as, nullptr);
+      idevice.table.vkDestroyAccelerationStructureKHR(idevice.logicalDevice, *as, nullptr);
       cgpuDestroyCommandPool(ctx, commandPool);
       CGPU_RETURN_ERROR("failed to create AS build semaphore");
     }
@@ -2768,7 +2773,7 @@ namespace gtl
                       CgpuBlasCreateInfo createInfo,
                       CgpuBlas* blas)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
     CGPU_RESOLVE_BUFFER(ctx, createInfo.vertexPosBuffer, ivertexBuffer);
     CGPU_RESOLVE_BUFFER(ctx, createInfo.indexBuffer, iindexBuffer);
 
@@ -2817,7 +2822,7 @@ namespace gtl
 
     if (ctx->debugUtilsEnabled && createInfo.debugName)
     {
-      cgpuSetObjectName(idevice->logicalDevice, VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR, (uint64_t) iblas->as, createInfo.debugName);
+      cgpuSetObjectName(idevice.logicalDevice, VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR, (uint64_t) iblas->as, createInfo.debugName);
     }
 
     VkAccelerationStructureDeviceAddressInfoKHR asAddressInfo = {
@@ -2825,7 +2830,7 @@ namespace gtl
       .pNext = nullptr,
       .accelerationStructure = iblas->as,
     };
-    iblas->address = idevice->table.vkGetAccelerationStructureDeviceAddressKHR(idevice->logicalDevice, &asAddressInfo);
+    iblas->address = idevice.table.vkGetAccelerationStructureDeviceAddressKHR(idevice.logicalDevice, &asAddressInfo);
 
     iblas->isOpaque = createInfo.isOpaque;
 
@@ -2837,7 +2842,7 @@ namespace gtl
                       CgpuTlasCreateInfo createInfo,
                       CgpuTlas* tlas)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
     uint64_t handle = ctx->itlasStore.allocate();
 
@@ -2858,7 +2863,7 @@ namespace gtl
     bool areAllBlasOpaque = true;
     {
       uint8_t* mappedMem;
-      if (vmaMapMemory(idevice->allocator, instances.allocation, (void**) &mappedMem) != VK_SUCCESS)
+      if (vmaMapMemory(idevice.allocator, instances.allocation, (void**) &mappedMem) != VK_SUCCESS)
       {
         GB_FATAL("failed to map buffer memory");
       }
@@ -2892,7 +2897,7 @@ namespace gtl
         areAllBlasOpaque &= iblas->isOpaque;
       }
 
-      vmaUnmapMemory(idevice->allocator, instances.allocation);
+      vmaUnmapMemory(idevice.allocator, instances.allocation);
     }
 
     // Create TLAS
@@ -2925,7 +2930,7 @@ namespace gtl
 
     if (ctx->debugUtilsEnabled && createInfo.debugName)
     {
-      cgpuSetObjectName(idevice->logicalDevice, VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR, (uint64_t) itlas->as, createInfo.debugName);
+      cgpuSetObjectName(idevice.logicalDevice, VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR, (uint64_t) itlas->as, createInfo.debugName);
     }
 
     tlas->handle = handle;
@@ -2934,10 +2939,10 @@ namespace gtl
 
   void cgpuDestroyBlas(CgpuContext* ctx, CgpuBlas blas)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
     CGPU_RESOLVE_BLAS(ctx, blas, iblas);
 
-    idevice->table.vkDestroyAccelerationStructureKHR(idevice->logicalDevice, iblas->as, nullptr);
+    idevice.table.vkDestroyAccelerationStructureKHR(idevice.logicalDevice, iblas->as, nullptr);
     cgpuDestroyIBuffer(idevice, &iblas->buffer);
 
     ctx->iblasStore.free(blas.handle);
@@ -2945,10 +2950,10 @@ namespace gtl
 
   void cgpuDestroyTlas(CgpuContext* ctx, CgpuTlas tlas)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
     CGPU_RESOLVE_TLAS(ctx, tlas, itlas);
 
-    idevice->table.vkDestroyAccelerationStructureKHR(idevice->logicalDevice, itlas->as, nullptr);
+    idevice.table.vkDestroyAccelerationStructureKHR(idevice.logicalDevice, itlas->as, nullptr);
     cgpuDestroyIBuffer(idevice, &itlas->buffer);
 
     ctx->itlasStore.free(tlas.handle);
@@ -2956,7 +2961,7 @@ namespace gtl
 
   void cgpuCreateBindSets(CgpuContext* ctx, CgpuPipeline pipeline, CgpuBindSet* bindSets, uint32_t bindSetCount)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
     CGPU_RESOLVE_PIPELINE(ctx, pipeline, ipipeline);
 
     GB_EXPECT(ipipeline->descriptorSetCount == bindSetCount, "descriptor set count mismatch");
@@ -2971,8 +2976,8 @@ namespace gtl
 
     VkDescriptorSet descriptorSets[CGPU_MAX_DESCRIPTOR_SET_COUNT];
 
-    VkResult result = idevice->table.vkAllocateDescriptorSets(
-      idevice->logicalDevice,
+    VkResult result = idevice.table.vkAllocateDescriptorSets(
+      idevice.logicalDevice,
       &descriptorSetAllocateInfo,
       descriptorSets
     );
@@ -2990,7 +2995,7 @@ namespace gtl
 
   void cgpuDestroyBindSets(CgpuContext* ctx, CgpuBindSet* bindSets, uint32_t bindSetCount)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
     for (uint32_t i = 0; i < bindSetCount; i++)
     {
@@ -3004,7 +3009,7 @@ namespace gtl
                          const CgpuBindings* bindings)
   {
     CGPU_RESOLVE_BIND_SET(ctx, bindSet, ibindSet);
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
     GbSmallVector<VkDescriptorBufferInfo, 8> bufferInfos;
     GbSmallVector<VkWriteDescriptorSetAccelerationStructureKHR, 1> asInfos;
@@ -3154,8 +3159,8 @@ namespace gtl
       }
     }
 
-    idevice->table.vkUpdateDescriptorSets(
-      idevice->logicalDevice,
+    idevice.table.vkUpdateDescriptorSets(
+      idevice.logicalDevice,
       (uint32_t) writeDescriptorSets.size(),
       writeDescriptorSets.data(),
       0,
@@ -3165,7 +3170,7 @@ namespace gtl
 
   CgpuCommandPool cgpuCreateCommandPool(CgpuContext* ctx)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
     uint64_t handle = ctx->icommandPoolStore.allocate();
 
@@ -3175,11 +3180,11 @@ namespace gtl
       .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
       .pNext = nullptr,
       .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
-      .queueFamilyIndex = idevice->queueFamilyIndex
+      .queueFamilyIndex = idevice.queueFamilyIndex
     };
 
-    CGPU_VK_CHK(idevice->table.vkCreateCommandPool(
-      idevice->logicalDevice,
+    CGPU_VK_CHK(idevice.table.vkCreateCommandPool(
+      idevice.logicalDevice,
       &createInfo,
       nullptr,
       &icommandPool->commandPool
@@ -3196,8 +3201,8 @@ namespace gtl
     };
 
     VkCommandBuffer bufferHandles[CGPU_COMMAND_POOL_SIZE];
-    CGPU_VK_CHK(idevice->table.vkAllocateCommandBuffers(
-      idevice->logicalDevice,
+    CGPU_VK_CHK(idevice.table.vkAllocateCommandBuffers(
+      idevice.logicalDevice,
       &bufferAllocateInfo,
       bufferHandles
     ), "failed to allocate command buffer");
@@ -3214,7 +3219,7 @@ namespace gtl
   void cgpuDestroyCommandPool(CgpuContext* ctx, CgpuCommandPool commandPool)
   {
     CGPU_RESOLVE_COMMAND_POOL(ctx, commandPool, icommandPool);
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
     VkCommandBuffer bufferHandles[CGPU_COMMAND_POOL_SIZE];
     for (uint32_t i = 0; i < CGPU_COMMAND_POOL_SIZE; i++)
@@ -3223,15 +3228,15 @@ namespace gtl
       bufferHandles[i] = commandBuffer->commandBuffer;
     }
 
-    idevice->table.vkFreeCommandBuffers(
-      idevice->logicalDevice,
+    idevice.table.vkFreeCommandBuffers(
+      idevice.logicalDevice,
       icommandPool->commandPool,
       CGPU_COMMAND_POOL_SIZE,
       bufferHandles
     );
     delete[] icommandPool->commandBuffers;
 
-    idevice->table.vkDestroyCommandPool(idevice->logicalDevice, icommandPool->commandPool, nullptr);
+    idevice.table.vkDestroyCommandPool(idevice.logicalDevice, icommandPool->commandPool, nullptr);
 
     ctx->icommandPoolStore.free(commandPool.handle);
   }
@@ -3239,13 +3244,13 @@ namespace gtl
   void cgpuResetCommandPool(CgpuContext* ctx, CgpuCommandPool commandPool)
   {
     CGPU_RESOLVE_COMMAND_POOL(ctx, commandPool, icommandPool);
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
     icommandPool->nextIndex = 0;
 
     VkCommandPoolResetFlags flags = 0;
     CGPU_VK_CHK(
-      idevice->table.vkResetCommandPool(idevice->logicalDevice, icommandPool->commandPool, flags),
+      idevice.table.vkResetCommandPool(idevice.logicalDevice, icommandPool->commandPool, flags),
       "command pool reset failed"
     );
   }
@@ -3253,7 +3258,7 @@ namespace gtl
   CgpuCommandBuffer cgpuBeginCommandBuffer(CgpuContext* ctx, CgpuCommandPool commandPool)
   {
     CGPU_RESOLVE_COMMAND_POOL(ctx, commandPool, icommandPool);
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
     if (icommandPool->nextIndex >= CGPU_COMMAND_POOL_SIZE)
     {
@@ -3269,7 +3274,7 @@ namespace gtl
       .pInheritanceInfo = nullptr,
     };
 
-    CGPU_VK_CHK(idevice->table.vkBeginCommandBuffer(
+    CGPU_VK_CHK(idevice.table.vkBeginCommandBuffer(
       icommandBuffer->commandBuffer,
       &beginInfo
     ), "failed to begin command buffer");
@@ -3282,9 +3287,9 @@ namespace gtl
   void cgpuEndCommandBuffer(CgpuContext* ctx, CgpuCommandBuffer commandBuffer)
   {
     CGPU_RESOLVE_COMMAND_BUFFER(ctx, commandBuffer, icommandBuffer);
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
-    idevice->table.vkEndCommandBuffer(icommandBuffer->commandBuffer);
+    idevice.table.vkEndCommandBuffer(icommandBuffer->commandBuffer);
   }
 
   void cgpuCmdBindPipeline(CgpuContext* ctx,
@@ -3297,9 +3302,9 @@ namespace gtl
   {
     CGPU_RESOLVE_COMMAND_BUFFER(ctx, commandBuffer, icommandBuffer);
     CGPU_RESOLVE_PIPELINE(ctx, pipeline, ipipeline);
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
-    idevice->table.vkCmdBindPipeline(
+    idevice.table.vkCmdBindPipeline(
       icommandBuffer->commandBuffer,
       ipipeline->bindPoint,
       ipipeline->pipeline
@@ -3315,7 +3320,7 @@ namespace gtl
     }
 
     uint32_t firstDescriptorSet = 0;
-    idevice->table.vkCmdBindDescriptorSets(
+    idevice.table.vkCmdBindDescriptorSets(
       icommandBuffer->commandBuffer,
       ipipeline->bindPoint,
       ipipeline->layout,
@@ -3338,7 +3343,7 @@ namespace gtl
   {
     CGPU_RESOLVE_SHADER(ctx, shader, ishader);
     CGPU_RESOLVE_COMMAND_BUFFER(ctx, commandBuffer, icommandBuffer);
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
     std::vector<VkImageMemoryBarrier2KHR> barriers;
     barriers.reserve(64);
@@ -3446,7 +3451,7 @@ namespace gtl
         .pImageMemoryBarriers = barriers.data()
       };
 
-      idevice->table.vkCmdPipelineBarrier2KHR(icommandBuffer->commandBuffer, &dependencyInfo);
+      idevice.table.vkCmdPipelineBarrier2KHR(icommandBuffer->commandBuffer, &dependencyInfo);
     }
   }
 
@@ -3461,7 +3466,7 @@ namespace gtl
     CGPU_RESOLVE_COMMAND_BUFFER(ctx, commandBuffer, icommandBuffer);
     CGPU_RESOLVE_BUFFER(ctx, srcBuffer, isrcBuffer);
     CGPU_RESOLVE_BUFFER(ctx, dstBuffer, idstBuffer);
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
     uint64_t rangeSize = size;
     if (rangeSize == CGPU_WHOLE_SIZE)
@@ -3477,7 +3482,7 @@ namespace gtl
       .size = rangeSize,
     };
 
-    idevice->table.vkCmdCopyBuffer(
+    idevice.table.vkCmdCopyBuffer(
       icommandBuffer->commandBuffer,
       isrcBuffer->buffer,
       idstBuffer->buffer,
@@ -3495,7 +3500,7 @@ namespace gtl
     CGPU_RESOLVE_COMMAND_BUFFER(ctx, commandBuffer, icommandBuffer);
     CGPU_RESOLVE_BUFFER(ctx, buffer, ibuffer);
     CGPU_RESOLVE_IMAGE(ctx, image, iimage);
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
     if (iimage->layout != VK_IMAGE_LAYOUT_GENERAL)
     {
@@ -3537,7 +3542,7 @@ namespace gtl
         .pImageMemoryBarriers = &barrier
       };
 
-      idevice->table.vkCmdPipelineBarrier2KHR(icommandBuffer->commandBuffer, &dependencyInfo);
+      idevice.table.vkCmdPipelineBarrier2KHR(icommandBuffer->commandBuffer, &dependencyInfo);
 
       iimage->layout = layout;
       iimage->accessMask = accessMask;
@@ -3571,7 +3576,7 @@ namespace gtl
       .imageExtent = extent,
     };
 
-    idevice->table.vkCmdCopyBufferToImage(
+    idevice.table.vkCmdCopyBufferToImage(
       icommandBuffer->commandBuffer,
       ibuffer->buffer,
       iimage->image,
@@ -3590,7 +3595,7 @@ namespace gtl
     CGPU_RESOLVE_COMMAND_BUFFER(ctx, commandBuffer, icommandBuffer);
     CGPU_RESOLVE_IMAGE(ctx, image, iimage);
     CGPU_RESOLVE_BUFFER(ctx, buffer, ibuffer);
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
     assert(iimage->layout == VK_IMAGE_LAYOUT_GENERAL);
 
@@ -3622,7 +3627,7 @@ namespace gtl
       .imageExtent = extent,
     };
 
-    idevice->table.vkCmdCopyImageToBuffer(
+    idevice.table.vkCmdCopyImageToBuffer(
       icommandBuffer->commandBuffer,
       iimage->image,
       iimage->layout,
@@ -3639,9 +3644,9 @@ namespace gtl
                        uint32_t wgCountZ)
   {
     CGPU_RESOLVE_COMMAND_BUFFER(ctx, commandBuffer, icommandBuffer);
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
-    idevice->table.vkCmdDispatch(
+    idevice.table.vkCmdDispatch(
       icommandBuffer->commandBuffer,
       wgCountX,
       wgCountY,
@@ -3654,7 +3659,7 @@ namespace gtl
                               const CgpuPipelineBarrier* barrier)
   {
     CGPU_RESOLVE_COMMAND_BUFFER(ctx, commandBuffer, icommandBuffer);
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
     std::vector<VkMemoryBarrier2KHR> vkMemBarriers;
     vkMemBarriers.reserve(128);
@@ -3747,7 +3752,7 @@ namespace gtl
       .pImageMemoryBarriers = vkImageMemBarriers.data()
     };
 
-    idevice->table.vkCmdPipelineBarrier2KHR(icommandBuffer->commandBuffer, &dependencyInfo);
+    idevice.table.vkCmdPipelineBarrier2KHR(icommandBuffer->commandBuffer, &dependencyInfo);
   }
 
   void cgpuCmdTraceRays(CgpuContext* ctx,
@@ -3757,10 +3762,10 @@ namespace gtl
   {
     CGPU_RESOLVE_COMMAND_BUFFER(ctx, commandBuffer, icommandBuffer);
     CGPU_RESOLVE_PIPELINE(ctx, icommandBuffer->pipeline, ipipeline);
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
     VkStridedDeviceAddressRegionKHR callableSBT = {};
-    idevice->table.vkCmdTraceRaysKHR(icommandBuffer->commandBuffer,
+    idevice.table.vkCmdTraceRaysKHR(icommandBuffer->commandBuffer,
                                      &ipipeline->sbtRgen,
                                      &ipipeline->sbtMiss,
                                      &ipipeline->sbtHit,
@@ -3777,7 +3782,7 @@ namespace gtl
   {
     CGPU_RESOLVE_COMMAND_BUFFER(ctx, commandBuffer, icommandBuffer);
     CGPU_RESOLVE_BUFFER(ctx, buffer, ibuffer);
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
     uint64_t rangeSize = size;
     if (rangeSize == CGPU_WHOLE_SIZE)
@@ -3786,12 +3791,12 @@ namespace gtl
       rangeSize = ibuffer->size - dstOffset;
     }
 
-    idevice->table.vkCmdFillBuffer(icommandBuffer->commandBuffer, ibuffer->buffer, dstOffset, rangeSize, data);
+    idevice.table.vkCmdFillBuffer(icommandBuffer->commandBuffer, ibuffer->buffer, dstOffset, rangeSize, data);
   }
 
   bool cgpuCreateSemaphore(CgpuContext* ctx, CgpuSemaphore* semaphore, uint64_t initialValue)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
     uint64_t handle = ctx->isemaphoreStore.allocate();
 
@@ -3810,8 +3815,8 @@ namespace gtl
       .flags = 0 // unused
     };
 
-    VkResult result = idevice->table.vkCreateSemaphore(
-      idevice->logicalDevice,
+    VkResult result = idevice.table.vkCreateSemaphore(
+      idevice.logicalDevice,
       &createInfo,
       nullptr,
       &isemaphore->semaphore
@@ -3829,11 +3834,11 @@ namespace gtl
 
   void cgpuDestroySemaphore(CgpuContext* ctx, CgpuSemaphore semaphore)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
     CGPU_RESOLVE_SEMAPHORE(ctx, semaphore, isemaphore);
 
-    idevice->table.vkDestroySemaphore(
-      idevice->logicalDevice,
+    idevice.table.vkDestroySemaphore(
+      idevice.logicalDevice,
       isemaphore->semaphore,
       nullptr
     );
@@ -3846,7 +3851,7 @@ namespace gtl
                           CgpuWaitSemaphoreInfo* semaphoreInfos,
                           uint64_t timeoutNs)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
 
     GbSmallVector<VkSemaphore, 8> semaphores(semaphoreInfoCount);
     GbSmallVector<uint64_t, 8> semaphoreValues(semaphoreInfoCount);
@@ -3871,8 +3876,8 @@ namespace gtl
       .pValues = semaphoreValues.data()
     };
 
-    VkResult result = idevice->table.vkWaitSemaphoresKHR(
-      idevice->logicalDevice,
+    VkResult result = idevice.table.vkWaitSemaphoresKHR(
+      idevice.logicalDevice,
       &waitInfo,
       timeoutNs
     );
@@ -3891,7 +3896,7 @@ namespace gtl
                                uint32_t waitSemaphoreInfoCount,
                                CgpuWaitSemaphoreInfo* waitSemaphoreInfos)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
+    CgpuIDevice& idevice = *ctx->idevice;
     CGPU_RESOLVE_COMMAND_BUFFER(ctx, commandBuffer, icommandBuffer);
 
     GbSmallVector<VkSemaphoreSubmitInfo, 8> signalSubmitInfos(signalSemaphoreInfoCount);
@@ -3936,8 +3941,8 @@ namespace gtl
       .pSignalSemaphoreInfos = signalSubmitInfos.data()
     };
 
-    VkResult result = idevice->table.vkQueueSubmit2KHR(
-      idevice->computeQueue,
+    VkResult result = idevice.table.vkQueueSubmit2KHR(
+      idevice.computeQueue,
       1,
       &submitInfo,
       VK_NULL_HANDLE
@@ -3947,13 +3952,13 @@ namespace gtl
 
   const CgpuDeviceFeatures& cgpuGetDeviceFeatures(CgpuContext* ctx)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
-    return idevice->features;
+    CgpuIDevice& idevice = *ctx->idevice;
+    return idevice.features;
   }
 
   const CgpuDeviceProperties& cgpuGetDeviceProperties(CgpuContext* ctx)
   {
-    CgpuIDevice* idevice = &ctx->idevice;
-    return idevice->properties;
+    CgpuIDevice& idevice = *ctx->idevice;
+    return idevice.properties;
   }
 }
