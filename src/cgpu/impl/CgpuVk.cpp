@@ -1863,35 +1863,6 @@ cleanup:
       &idevice->computeQueue
     );
 
-    VmaVulkanFunctions vmaVulkanFunctions = {
-      .vkGetInstanceProcAddr = vkGetInstanceProcAddr,
-      .vkGetDeviceProcAddr = vkGetDeviceProcAddr,
-      .vkGetPhysicalDeviceProperties = vkGetPhysicalDeviceProperties,
-      .vkGetPhysicalDeviceMemoryProperties = vkGetPhysicalDeviceMemoryProperties,
-      .vkAllocateMemory = idevice->table.vkAllocateMemory,
-      .vkFreeMemory = idevice->table.vkFreeMemory,
-      .vkMapMemory = idevice->table.vkMapMemory,
-      .vkUnmapMemory = idevice->table.vkUnmapMemory,
-      .vkFlushMappedMemoryRanges = idevice->table.vkFlushMappedMemoryRanges,
-      .vkInvalidateMappedMemoryRanges = idevice->table.vkInvalidateMappedMemoryRanges,
-      .vkBindBufferMemory = idevice->table.vkBindBufferMemory,
-      .vkBindImageMemory = idevice->table.vkBindImageMemory,
-      .vkGetBufferMemoryRequirements = idevice->table.vkGetBufferMemoryRequirements,
-      .vkGetImageMemoryRequirements = idevice->table.vkGetImageMemoryRequirements,
-      .vkCreateBuffer = idevice->table.vkCreateBuffer,
-      .vkDestroyBuffer = idevice->table.vkDestroyBuffer,
-      .vkCreateImage = idevice->table.vkCreateImage,
-      .vkDestroyImage = idevice->table.vkDestroyImage,
-      .vkCmdCopyBuffer = idevice->table.vkCmdCopyBuffer,
-      .vkGetBufferMemoryRequirements2KHR = idevice->table.vkGetBufferMemoryRequirements2,
-      .vkGetImageMemoryRequirements2KHR = idevice->table.vkGetImageMemoryRequirements2,
-      .vkBindBufferMemory2KHR = idevice->table.vkBindBufferMemory2,
-      .vkBindImageMemory2KHR = idevice->table.vkBindImageMemory2,
-      .vkGetPhysicalDeviceMemoryProperties2KHR = vkGetPhysicalDeviceMemoryProperties2,
-      .vkGetDeviceBufferMemoryRequirements = vkGetDeviceBufferMemoryRequirements,
-      .vkGetDeviceImageMemoryRequirements = vkGetDeviceImageMemoryRequirements,
-    };
-
     VmaAllocatorCreateFlags allocatorCreateFlags = VMA_ALLOCATOR_CREATE_EXTERNALLY_SYNCHRONIZED_BIT |
                                                    VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT |
                                                    VMA_ALLOCATOR_CREATE_KHR_MAINTENANCE5_BIT;
@@ -1911,6 +1882,10 @@ cleanup:
     allocCreateInfo.physicalDevice = idevice->physicalDevice;
     allocCreateInfo.device = idevice->logicalDevice;
     allocCreateInfo.instance = instance;
+
+    VmaVulkanFunctions vmaVulkanFunctions;
+    vmaImportVulkanFunctionsFromVolk(&allocCreateInfo, &vmaVulkanFunctions);
+
     allocCreateInfo.pVulkanFunctions = &vmaVulkanFunctions;
 
     result = vmaCreateAllocator(&allocCreateInfo, &idevice->allocator);
