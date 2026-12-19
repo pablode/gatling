@@ -74,9 +74,7 @@ namespace gtl
 #ifdef NDEBUG
     stitcher.appendDefine("NDEBUG");
 #endif
-#ifdef __APPLE__
-    stitcher.appendDefine("METAL");
-#endif
+
     stitcher.appendDefine("AOV_MASK", (int) params.aovMask);
     if (params.debugPrintf)
     {
