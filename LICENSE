@@ -2350,6 +2350,7 @@ distribution.
     Ray Tracing Gems II
     doctest
     OffsetAllocator
+    ddspp
 ============================================================
 
 
@@ -2402,6 +2403,8 @@ distribution.
   Copyright (c) 2016-2024 Arseny Kapoulkine
 * For OffsetAllocator, see also this required NOTICE:
   Copyright (c) 2023 Sebastian Aaltonen
+* For ddspp, see also this required NOTICE:
+  Copyright (c) 2018-2025 Emilio López
 
 ============================================================
     zlib-ng
