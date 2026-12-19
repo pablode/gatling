@@ -32,7 +32,9 @@
 #include <utility>
 
 #include <volk.h>
+#include <xxhash.h>
 
+#include <gtl/gb/File.h>
 #include <gtl/gb/Fmt.h>
 #include <gtl/gb/Log.h>
 #include <gtl/gb/LinearDataStore.h>
@@ -69,6 +71,8 @@ namespace gtl
   constexpr static const uint32_t CGPU_VENDOR_ID_INTEL = 0x8086;
   constexpr static const uint32_t CGPU_VENDOR_ID_MESA = VK_VENDOR_ID_MESA;
 
+  constexpr static const uint32_t CGPU_PIPELINE_CACHE_MAGIC = 0x47544C5Fu; // 'GTL_'
+
   constexpr static const VkShaderStageFlags CGPU_RT_PIPELINE_ACCESS_FLAGS = VK_SHADER_STAGE_RAYGEN_BIT_KHR |
                                                                             VK_SHADER_STAGE_ANY_HIT_BIT_KHR |
                                                                             VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR |
@@ -104,6 +108,36 @@ namespace gtl
   };
 
   /* Internal structures */
+
+  struct CgpuIPipelineBinary
+  {
+    VkPipelineBinaryKeyKHR key;
+    std::vector<uint8_t> data;
+  };
+
+  using CgpuIPipelineBinaries = std::vector<CgpuIPipelineBinary>;
+  using CgpuIPipelineBinariesPtr = std::shared_ptr<CgpuIPipelineBinaries>;
+
+  struct CgpuIPipelineCache
+  {
+    std::optional<std::string> filePath;
+    std::unordered_map<std::string, CgpuIPipelineBinariesPtr> pipelineMap;
+    std::mutex mutex;
+  };
+
+  struct CgpuIPipelineCacheHeader
+  {
+    uint32_t magic;
+    uint32_t dataSize;
+    uint64_t dataHash;
+    uint32_t vendorID;
+    uint32_t deviceID;
+    uint32_t driverVersion;
+    uint32_t driverABI;
+    uint8_t  uuid[VK_UUID_SIZE];
+    uint32_t globalKeySize;
+    uint8_t  globalKey[VK_MAX_PIPELINE_BINARY_KEY_SIZE_KHR];
+  };
 
   struct CgpuIDeviceProperties
   {
@@ -142,8 +176,7 @@ namespace gtl
     VkDevice                    logicalDevice;
     VkPhysicalDevice            physicalDevice;
     uint32_t                    queueFamilyIndex;
-    VkPipelineCache             pipelineCache;
-    std::unique_ptr<std::mutex> pipelineCacheMutex;
+    CgpuIPipelineCache          pipelineCache;
     CgpuDeviceProperties        properties;
     VolkDeviceTable             table;
   };
@@ -1041,7 +1074,656 @@ namespace gtl
 #undef CGPU_PRINT_FEATURE
   }
 
-  static std::unique_ptr<CgpuIDevice> cgpuCreateIDevice(VkInstance instance, bool debugUtilsEnabled)
+  static std::string cgpuMakePipelineKeyString(const uint8_t* key, uint32_t keySize)
+  {
+    return std::string(reinterpret_cast<const char*>(key), keySize);
+  }
+
+  static bool cgpuGetPipelineKey(CgpuIDevice& idevice, void* createInfo, VkPipelineBinaryKeyKHR* key)
+  {
+    key->sType = VK_STRUCTURE_TYPE_PIPELINE_BINARY_KEY_KHR;
+    key->pNext = nullptr;
+    key->keySize = 0;
+    // .key is returned by vkGetPipelineKeyKHR
+
+    VkPipelineCreateInfoKHR keyCreateInfo = {
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_CREATE_INFO_KHR,
+      .pNext = createInfo
+    };
+
+    VkResult result = idevice.table.vkGetPipelineKeyKHR(
+      idevice.logicalDevice,
+      createInfo ? &keyCreateInfo : nullptr, // if null, global key
+      key
+    );
+
+    // NVIDIA returns invalid all-zero keys for RT pipelines..
+    static const uint8_t ZERO_KEY[VK_MAX_PIPELINE_BINARY_KEY_SIZE_KHR] = {};
+
+    return result == VK_SUCCESS &&
+           key->keySize > 0 && key->keySize <= VK_MAX_PIPELINE_BINARY_KEY_SIZE_KHR &&
+           memcmp(key->key, ZERO_KEY, key->keySize) != 0;
+  }
+
+  static void cgpuLoadPipelineCache(CgpuIDevice& idevice)
+  {
+    if (!idevice.internalFeatures.pipelineBinaries)
+    {
+      return;
+    }
+
+    CgpuIPipelineCache& pipelineCache = idevice.pipelineCache;
+    if (!pipelineCache.filePath)
+    {
+      return;
+    }
+
+    VkPipelineBinaryKeyKHR globalKey;
+    if (!cgpuGetPipelineKey(idevice, nullptr, &globalKey))
+    {
+      GB_WARN("failed to load pipeline cache: no global pipeline key");
+      return;
+    }
+
+    std::vector<uint8_t> data;
+    if (!gbFileRead(pipelineCache.filePath->c_str(), data))
+    {
+      return;
+    }
+
+    if (data.size() < sizeof(CgpuIPipelineCacheHeader))
+    {
+      GB_DEBUG("pipeline cache header corrupt; ignoring");
+      return;
+    }
+
+    // Read and check header
+    CgpuIPipelineCacheHeader header;
+    memcpy(&header, data.data(), sizeof(header));
+
+#define CGPU_CHECK_COND(COND) \
+    if (!(COND))              \
+    {                         \
+      GB_DEBUG("pipeline cache header incompatible: {}", #COND); \
+      return;                 \
+    }
+
+    CGPU_CHECK_COND(header.magic == CGPU_PIPELINE_CACHE_MAGIC);
+    CGPU_CHECK_COND(header.dataSize > 0);
+    size_t totalSize = sizeof(CgpuIPipelineCacheHeader) + size_t(header.dataSize);
+    CGPU_CHECK_COND(data.size() == totalSize);
+    CGPU_CHECK_COND(header.driverABI == uint32_t(sizeof(void*)));
+
+    const CgpuIDeviceProperties& properties = idevice.internalProperties;
+    CGPU_CHECK_COND(header.vendorID == properties.vendorID);
+    CGPU_CHECK_COND(header.deviceID == properties.deviceID);
+    CGPU_CHECK_COND(header.driverVersion == properties.driverVersion);
+    CGPU_CHECK_COND(memcmp(header.uuid, properties.pipelineCacheUUID, VK_UUID_SIZE) == 0);
+
+    CGPU_CHECK_COND(header.globalKeySize == globalKey.keySize);
+    CGPU_CHECK_COND(memcmp(header.globalKey, globalKey.key, header.globalKeySize) == 0);
+#undef CGPU_CHECK_COND
+
+    // Read pipeline binaries
+    size_t cursor = sizeof(CgpuIPipelineCacheHeader);
+
+    if (XXH64(&data[cursor], header.dataSize, 0) != header.dataHash)
+    {
+      GB_DEBUG("pipeline cache payload corrupt; ignoring");
+      return;
+    }
+
+    const auto read = [&](void* dst, size_t size, size_t end)
+    {
+      if (cursor > end || size > end - cursor)
+      {
+        GB_DEBUG("pipeline cache data invalid");
+        return false;
+      }
+      memcpy(dst, &data[cursor], size);
+      cursor += size;
+      return true;
+    };
+
+    // (pipelines)
+    uint32_t pipelineCount = 0;
+    if (!read(&pipelineCount, sizeof(pipelineCount), data.size()))
+    {
+      return;
+    }
+
+    std::unordered_map<std::string, CgpuIPipelineBinariesPtr> pipelineMap;
+    pipelineMap.reserve(pipelineCount);
+
+    for (uint32_t i = 0; i < pipelineCount; i++)
+    {
+      // (key)
+      uint32_t keySize = 0;
+      if (!read(&keySize, sizeof(keySize), data.size()))
+      {
+        return;
+      }
+
+      uint8_t keyData[VK_MAX_PIPELINE_BINARY_KEY_SIZE_KHR];
+      if (!read(keyData, sizeof(keyData), data.size()))
+      {
+        return;
+      }
+
+      std::string pipelineKeyString = cgpuMakePipelineKeyString(keyData, keySize);
+
+      // (binaries)
+      uint32_t binaryCount = 0;
+      if (!read(&binaryCount, sizeof(binaryCount), data.size()))
+      {
+        return;
+      }
+
+      auto binaries = std::make_shared<CgpuIPipelineBinaries>();
+      binaries->reserve(binaryCount);
+
+      for (uint32_t j = 0; j < binaryCount; j++)
+      {
+        if (!read(&keySize, sizeof(keySize), data.size()))
+        {
+          return;
+        }
+
+        if (!read(keyData, sizeof(keyData), data.size()))
+        {
+          return;
+        }
+
+        VkPipelineBinaryKeyKHR binaryKey;
+        binaryKey.sType = VK_STRUCTURE_TYPE_PIPELINE_BINARY_KEY_KHR;
+        binaryKey.pNext = nullptr;
+        binaryKey.keySize = keySize;
+        memcpy(binaryKey.key, keyData, sizeof(keyData));
+
+        uint64_t dataSize = 0;
+        if (!read(&dataSize, sizeof(dataSize), data.size()))
+        {
+          return;
+        }
+
+        CgpuIPipelineBinary binary;
+        binary.key = binaryKey;
+        binary.data.resize(size_t(dataSize));
+        if (!read(binary.data.data(), binary.data.size(), data.size()))
+        {
+          return;
+        }
+
+        binaries->push_back(std::move(binary));
+      }
+
+      pipelineMap[pipelineKeyString] = std::move(binaries);
+    }
+
+    {
+      std::lock_guard<std::mutex> lock(pipelineCache.mutex);
+      pipelineCache.pipelineMap = std::move(pipelineMap);
+    }
+
+    GB_DEBUG("successfully loaded pipeline cache");
+  }
+
+  static void cgpuDestroyPipelineBinaryHandles(CgpuIDevice& idevice, std::vector<VkPipelineBinaryKHR>& handles)
+  {
+    for (VkPipelineBinaryKHR handle : handles)
+    {
+      idevice.table.vkDestroyPipelineBinaryKHR(idevice.logicalDevice, handle, nullptr);
+    }
+    handles.clear();
+  }
+
+  static bool cgpuCreatePipelineBinaryHandles(CgpuIDevice& idevice,
+                                              const CgpuIPipelineBinaries& binaries,
+                                              std::vector<VkPipelineBinaryKHR>& handles)
+  {
+    std::vector<VkPipelineBinaryKeyKHR> keys;
+    std::vector<VkPipelineBinaryDataKHR> datas;
+
+    uint32_t binaryCount = uint32_t(binaries.size());
+    keys.reserve(binaryCount);
+    datas.reserve(binaryCount);
+
+    for (const CgpuIPipelineBinary& binary : binaries)
+    {
+      VkPipelineBinaryKeyKHR binaryKey = binary.key;
+      binaryKey.sType = VK_STRUCTURE_TYPE_PIPELINE_BINARY_KEY_KHR;
+      binaryKey.pNext = nullptr;
+      keys.push_back(binaryKey);
+
+      VkPipelineBinaryDataKHR binaryData = {
+        .dataSize = binary.data.size(),
+        .pData = const_cast<uint8_t*>(binary.data.data())
+      };
+      datas.push_back(binaryData);
+    }
+
+    VkPipelineBinaryKeysAndDataKHR keysAndData = {
+      .binaryCount = binaryCount,
+      .pPipelineBinaryKeys = keys.data(),
+      .pPipelineBinaryData = datas.data()
+    };
+
+    VkPipelineBinaryCreateInfoKHR createInfo = {
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_BINARY_CREATE_INFO_KHR,
+      .pNext = nullptr,
+      .pKeysAndDataInfo = &keysAndData,
+      .pipeline = VK_NULL_HANDLE,
+      .pPipelineCreateInfo = nullptr
+    };
+
+    handles.resize(binaryCount, VK_NULL_HANDLE);
+
+    VkPipelineBinaryHandlesInfoKHR handlesInfo = {
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_BINARY_HANDLES_INFO_KHR,
+      .pNext = nullptr,
+      .pipelineBinaryCount = binaryCount,
+      .pPipelineBinaries = handles.data()
+    };
+
+    VkResult result = idevice.table.vkCreatePipelineBinariesKHR(
+      idevice.logicalDevice,
+      &createInfo,
+      nullptr,
+      &handlesInfo
+    );
+
+    if (result != VK_SUCCESS)
+    {
+      cgpuDestroyPipelineBinaryHandles(idevice, handles);
+      return false;
+    }
+
+    return true;
+  }
+
+  static void cgpuCachePipelineBinaries(CgpuIDevice& idevice,
+                                        const std::string& pipelineKeyString,
+                                        VkPipeline pipeline)
+  {
+    VkPipelineBinaryCreateInfoKHR createInfo = {
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_BINARY_CREATE_INFO_KHR,
+      .pNext = nullptr,
+      .pKeysAndDataInfo = nullptr,
+      .pipeline = pipeline,
+      .pPipelineCreateInfo = nullptr
+    };
+
+    VkPipelineBinaryHandlesInfoKHR handlesInfo = {
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_BINARY_HANDLES_INFO_KHR,
+      .pNext = nullptr,
+      .pipelineBinaryCount = 0,
+      .pPipelineBinaries = nullptr
+    };
+
+    std::vector<VkPipelineBinaryKHR> handles;
+    auto binaries = std::make_shared<CgpuIPipelineBinaries>();
+    bool success = true;
+
+    if (idevice.table.vkCreatePipelineBinariesKHR(idevice.logicalDevice,
+                                                  &createInfo,
+                                                  nullptr,
+                                                  &handlesInfo) != VK_SUCCESS)
+    {
+      success = false;
+      goto cleanup;
+    }
+
+    if (handlesInfo.pipelineBinaryCount == 0)
+    {
+      goto cleanup;
+    }
+
+    handles.resize(handlesInfo.pipelineBinaryCount, VK_NULL_HANDLE);
+    handlesInfo.pPipelineBinaries = handles.data();
+
+    if (idevice.table.vkCreatePipelineBinariesKHR(idevice.logicalDevice,
+                                                  &createInfo,
+                                                  nullptr,
+                                                  &handlesInfo) != VK_SUCCESS)
+    {
+      success = false;
+      cgpuDestroyPipelineBinaryHandles(idevice, handles);
+      goto cleanup;
+    }
+
+    binaries->reserve(handles.size());
+
+    for (VkPipelineBinaryKHR handle : handles)
+    {
+      VkPipelineBinaryDataInfoKHR dataInfo = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_BINARY_DATA_INFO_KHR,
+        .pNext = nullptr,
+        .pipelineBinary = handle
+      };
+
+      VkPipelineBinaryKeyKHR key;
+      key.sType = VK_STRUCTURE_TYPE_PIPELINE_BINARY_KEY_KHR;
+      key.pNext = nullptr;
+      key.keySize = 0;
+
+      size_t dataSize = 0;
+      if (idevice.table.vkGetPipelineBinaryDataKHR(idevice.logicalDevice,
+                                                   &dataInfo,
+                                                   &key,
+                                                   &dataSize,
+                                                   nullptr) != VK_SUCCESS)
+      {
+        success = false;
+        break;
+      }
+
+      if (dataSize == 0)
+      {
+        continue;
+      }
+
+      CgpuIPipelineBinary binary;
+      binary.data.resize(dataSize);
+
+      size_t writtenSize = dataSize;
+      if (idevice.table.vkGetPipelineBinaryDataKHR(idevice.logicalDevice,
+                                                   &dataInfo,
+                                                   &key,
+                                                   &writtenSize,
+                                                   binary.data.data()) != VK_SUCCESS)
+      {
+        success = false;
+        break;
+      }
+
+      binary.data.resize(writtenSize);
+      if (binary.data.empty())
+      {
+        continue;
+      }
+
+      key.sType = VK_STRUCTURE_TYPE_PIPELINE_BINARY_KEY_KHR;
+      key.pNext = nullptr;
+      binary.key = key;
+      binaries->push_back(std::move(binary));
+    }
+
+    cgpuDestroyPipelineBinaryHandles(idevice, handles);
+
+    if (success && !binaries->empty())
+    {
+      std::lock_guard<std::mutex> lock(idevice.pipelineCache.mutex);
+      idevice.pipelineCache.pipelineMap[pipelineKeyString] = std::move(binaries);
+    }
+
+cleanup:
+    VkReleaseCapturedPipelineDataInfoKHR releaseInfo = {
+      .sType = VK_STRUCTURE_TYPE_RELEASE_CAPTURED_PIPELINE_DATA_INFO_KHR,
+      .pNext = nullptr,
+      .pipeline = pipeline
+    };
+
+    idevice.table.vkReleaseCapturedPipelineDataKHR(idevice.logicalDevice, &releaseInfo, nullptr);
+
+    if (!success)
+    {
+      GB_DEBUG("failed to cache pipeline binaries");
+    }
+  }
+
+  static CgpuIPipelineBinariesPtr cgpuLookUpPipelineBinaries(CgpuIDevice& idevice,
+                                                             const std::string& pipelineKeyString)
+  {
+    CgpuIPipelineCache& pipelineCache = idevice.pipelineCache;
+    auto& pipelineMap = pipelineCache.pipelineMap;
+
+    std::lock_guard<std::mutex> lock(pipelineCache.mutex);
+
+    auto it = pipelineMap.find(pipelineKeyString);
+    return it != pipelineMap.end() ? it->second : nullptr;
+  }
+
+  static void cgpuErasePipelineBinaries(CgpuIDevice& idevice,
+                                        const std::string& pipelineKeyString,
+                                        const CgpuIPipelineBinariesPtr& binaries)
+  {
+    CgpuIPipelineCache& pipelineCache = idevice.pipelineCache;
+    auto& pipelineMap = pipelineCache.pipelineMap;
+
+    std::lock_guard<std::mutex> lock(pipelineCache.mutex);
+
+    // Only erase the entry we used; another thread may have stored a newer one.
+    auto it = pipelineMap.find(pipelineKeyString);
+    if (it != pipelineMap.end() && it->second == binaries)
+    {
+      pipelineMap.erase(it);
+    }
+  }
+
+  static void cgpuSavePipelineCache(CgpuIDevice& idevice)
+  {
+    if (!idevice.internalFeatures.pipelineBinaries)
+    {
+      return;
+    }
+
+    CgpuIPipelineCache& pipelineCache = idevice.pipelineCache;
+    if (!pipelineCache.filePath)
+    {
+      return;
+    }
+
+    const std::unordered_map<std::string, CgpuIPipelineBinariesPtr>& pipelineMap = pipelineCache.pipelineMap;
+    if (pipelineMap.empty())
+    {
+      return;
+    }
+
+    VkPipelineBinaryKeyKHR globalKey;
+    if (!cgpuGetPipelineKey(idevice, nullptr, &globalKey))
+    {
+      GB_WARN("failed to save pipeline cache: no global pipeline key");
+      return;
+    }
+
+    // Bytes | Field
+    // ---   | ---
+    // 88    | header
+    // 4     | pipeline count
+    //       |
+    //       | per pipeline:
+    // 4     |   pipeline key size
+    // 32    |   pipeline key
+    // 4     |   binary count
+    //       |
+    //       |   per binary:
+    // 4     |     binary key size
+    // 32    |     binary key
+    // 8     |     binary data size
+    // n     |     binary data
+
+    // Calculate size in advance
+    size_t payloadSize = sizeof(uint32_t) /* pipeline count */;
+    for (const auto& entry : pipelineMap)
+    {
+      payloadSize += sizeof(uint32_t) +                    /* pipe key size */
+                     VK_MAX_PIPELINE_BINARY_KEY_SIZE_KHR + /* pipe key */
+                     sizeof(uint32_t)                      /* binary count */;
+
+      for (const CgpuIPipelineBinary& binary : *entry.second)
+      {
+        payloadSize += sizeof(uint32_t) +                    /* binary key size */
+                       VK_MAX_PIPELINE_BINARY_KEY_SIZE_KHR + /* binary key */
+                       sizeof(uint64_t) +                    /* binary data size */
+                       binary.data.size();                   /* binary data */
+      }
+    }
+
+    size_t headerSize = sizeof(CgpuIPipelineCacheHeader);
+    size_t totalSize = headerSize + payloadSize;
+
+    if (totalSize > UINT32_MAX)
+    {
+      GB_WARN("pipeline cache too large to save");
+      return;
+    }
+
+    // Serialize pipeline cache
+    std::vector<uint8_t> fileData(totalSize);
+    uint8_t* cursor = &fileData[headerSize];
+
+    const auto write = [&](const void* src, size_t size)
+    {
+      memcpy(cursor, src, size);
+      cursor += size;
+    };
+
+    // (pipelines)
+    uint32_t pipelineCount = uint32_t(pipelineMap.size());
+    write(&pipelineCount, sizeof(pipelineCount));
+
+    for (const auto& entry : pipelineMap)
+    {
+      const std::string& pipelineKeyString = entry.first;
+      const CgpuIPipelineBinaries& binaries = *entry.second;
+
+      // (key)
+      uint32_t keySize = uint32_t(pipelineKeyString.size());
+      write(&keySize, sizeof(keySize));
+
+      uint8_t keyData[VK_MAX_PIPELINE_BINARY_KEY_SIZE_KHR];
+      memset(keyData, 0, sizeof(keyData));
+      memcpy(keyData, pipelineKeyString.data(), keySize);
+      write(keyData, sizeof(keyData));
+
+      // (binaries)
+      uint32_t binaryCount = uint32_t(binaries.size());
+      write(&binaryCount, sizeof(binaryCount));
+
+      for (const CgpuIPipelineBinary& binary : binaries)
+      {
+        const VkPipelineBinaryKeyKHR& binaryKey = binary.key;
+        const std::vector<uint8_t>& binaryData = binary.data;
+
+        keySize = binaryKey.keySize;
+        write(&keySize, sizeof(keySize));
+
+        memset(keyData, 0, sizeof(keyData));
+        memcpy(keyData, binaryKey.key, keySize);
+        write(keyData, sizeof(keyData));
+
+        uint64_t dataSize = uint64_t(binaryData.size());
+        write(&dataSize, sizeof(dataSize));
+        write(binaryData.data(), binaryData.size());
+      }
+    }
+
+    // Serialize header
+    {
+      CgpuIPipelineCacheHeader header = {};
+      header.magic = CGPU_PIPELINE_CACHE_MAGIC;
+      header.dataSize = uint32_t(payloadSize);
+      header.dataHash = XXH64(&fileData[headerSize], payloadSize, 0);
+      header.vendorID = idevice.internalProperties.vendorID;
+      header.deviceID = idevice.internalProperties.deviceID;
+      header.driverVersion = idevice.internalProperties.driverVersion;
+      header.driverABI = uint32_t(sizeof(void*));
+      memcpy(header.uuid, idevice.internalProperties.pipelineCacheUUID, VK_UUID_SIZE);
+      header.globalKeySize = globalKey.keySize;
+      memcpy(header.globalKey, globalKey.key, header.globalKeySize);
+
+      // copy after payload because of hashing
+      memcpy(fileData.data(), &header, sizeof(header));
+    }
+
+    // Write to file
+    std::string tempPath = GB_FMT("{}.tmp", *pipelineCache.filePath);
+
+    if (!gbFileWrite(tempPath.c_str(), fileData.data(), fileData.size()))
+    {
+      GB_WARN("failed to write pipeline cache");
+      return;
+    }
+
+    if (!gbFileRename(tempPath.c_str(), pipelineCache.filePath->c_str()))
+    {
+      GB_WARN("failed to rename pipeline cache");
+    }
+  }
+
+  template<typename CreateInfo>
+  static VkResult cgpuCreatePipelineWithCache(CgpuIDevice& idevice,
+                                              CreateInfo& createInfo,
+                                              VkPipelineCreateFlags2 flags,
+                                              VkPipeline* pipeline,
+                                              std::function<VkResult(CreateInfo&)> createFun)
+  {
+    if (!idevice.internalFeatures.pipelineBinaries)
+    {
+      return createFun(createInfo);
+    }
+
+    VkPipelineBinaryKeyKHR pipelineKey;
+    if (!cgpuGetPipelineKey(idevice, &createInfo, &pipelineKey))
+    {
+      return createFun(createInfo);
+    }
+
+    std::string pipelineKeyString = cgpuMakePipelineKeyString(pipelineKey.key, pipelineKey.keySize);
+
+    CgpuIPipelineBinariesPtr binaries = cgpuLookUpPipelineBinaries(idevice, pipelineKeyString);
+
+    if (binaries)
+    {
+      std::vector<VkPipelineBinaryKHR> binaryHandles;
+
+      if (cgpuCreatePipelineBinaryHandles(idevice, *binaries, binaryHandles))
+      {
+        VkPipelineBinaryInfoKHR binaryInfo = {
+          .sType = VK_STRUCTURE_TYPE_PIPELINE_BINARY_INFO_KHR,
+          .pNext = createInfo.pNext,
+          .binaryCount = uint32_t(binaryHandles.size()),
+          .pPipelineBinaries = binaryHandles.data()
+        };
+
+        CreateInfo proxyCreateInfo = createInfo;
+        proxyCreateInfo.pNext = &binaryInfo;
+
+        VkResult result = createFun(proxyCreateInfo);
+
+        cgpuDestroyPipelineBinaryHandles(idevice, binaryHandles);
+
+        if (result == VK_SUCCESS)
+        {
+          return result;
+        }
+
+        GB_DEBUG("failed to create pipeline from cached binaries; recompiling");
+      }
+
+      cgpuErasePipelineBinaries(idevice, pipelineKeyString, binaries);
+    }
+
+    VkPipelineCreateFlags2CreateInfoKHR captureFlags = {
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO_KHR,
+      .pNext = createInfo.pNext,
+      .flags = flags | VK_PIPELINE_CREATE_2_CAPTURE_DATA_BIT_KHR
+    };
+
+    CreateInfo proxyCreateInfo = createInfo;
+    proxyCreateInfo.pNext = &captureFlags;
+
+    VkResult result = createFun(proxyCreateInfo);
+
+    if (result == VK_SUCCESS)
+    {
+      cgpuCachePipelineBinaries(idevice, pipelineKeyString, *pipeline);
+    }
+
+    return result;
+  }
+
+  static std::unique_ptr<CgpuIDevice> cgpuCreateIDevice(VkInstance instance, bool debugUtilsEnabled, const char* pipelineCachePath)
   {
     // query & sort devices
     CgpuCandidateVector candidates = cgpuQueryDeviceCandidates(instance, debugUtilsEnabled);
@@ -1122,13 +1804,15 @@ namespace gtl
 
     // create device
     std::unique_ptr<CgpuIDevice> idevice = std::make_unique<CgpuIDevice>();
-
-    idevice->physicalDevice = candidate.device;
-
     idevice->features = candidate.features;
     idevice->internalFeatures = candidate.internalFeatures;
-    idevice->properties = cgpuGetDeviceProperties(candidate.propertyChain);
     idevice->internalProperties = cgpuGetInternalDeviceProperties(candidate.propertyChain);
+    std::optional<std::string> filePath =
+      pipelineCachePath ? std::optional<std::string>(pipelineCachePath) : std::nullopt;
+
+    idevice->physicalDevice = candidate.device;
+    idevice->pipelineCache.filePath = filePath;
+    idevice->properties = cgpuGetDeviceProperties(candidate.propertyChain);
 
     const float queuePriority = 1.0f;
 
@@ -1262,29 +1946,17 @@ namespace gtl
 
     vmaSetPoolName(idevice->allocator, idevice->asScratchMemoryPool, "[AS scratch memory pool]");
 
-    VkPipelineCacheCreateInfo cacheCreateInfo = {
-      .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
-      .pNext = nullptr,
-      .flags = 0,
-      .initialDataSize = 0,
-      .pInitialData = nullptr
-    };
-
-    result = idevice->table.vkCreatePipelineCache(
-      idevice->logicalDevice,
-      &cacheCreateInfo,
-      nullptr,
-      &idevice->pipelineCache
-    );
-
-    if (result != VK_SUCCESS)
+    if (pipelineCachePath)
     {
-      GB_WARN("{}:{}: {}", __FILE__, __LINE__, "failed to create pipeline cache");
-
-      idevice->pipelineCache = VK_NULL_HANDLE;
+      if (!idevice->internalFeatures.pipelineBinaries)
+      {
+        GB_DEBUG("pipeline binaries not supported; cache disabled");
+      }
+      else
+      {
+        cgpuLoadPipelineCache(*idevice);
+      }
     }
-
-    idevice->pipelineCacheMutex = std::make_unique<std::mutex>();
 
     return idevice;
   }
@@ -1293,12 +1965,9 @@ namespace gtl
   {
     idevice.table.vkDeviceWaitIdle(idevice.logicalDevice);
 
-    cgpuDestroyMemoryPool(idevice.allocator, idevice.asScratchMemoryPool);
+    cgpuSavePipelineCache(idevice);
 
-    if (idevice.pipelineCache != VK_NULL_HANDLE)
-    {
-      idevice.table.vkDestroyPipelineCache(idevice.logicalDevice, idevice.pipelineCache, nullptr);
-    }
+    cgpuDestroyMemoryPool(idevice.allocator, idevice.asScratchMemoryPool);
 
     vmaDestroyAllocator(idevice.allocator);
 
@@ -1413,7 +2082,7 @@ namespace gtl
 
     volkLoadInstanceOnly(instance);
 
-    std::unique_ptr<CgpuIDevice> idevice = cgpuCreateIDevice(instance, debugUtilsEnabled);
+    std::unique_ptr<CgpuIDevice> idevice = cgpuCreateIDevice(instance, debugUtilsEnabled, createInfo.pipelineCachePath);
     if (!idevice)
     {
       vkDestroyInstance(instance, nullptr);
@@ -1610,20 +2279,26 @@ namespace gtl
       .basePipelineIndex = -1
     };
 
-    VkResult result;
+    auto createFun = [&](VkRayTracingPipelineCreateInfoKHR& createInfo)
     {
-      std::lock_guard<std::mutex> lock(*idevice.pipelineCacheMutex);
-
-      result = idevice.table.vkCreateRayTracingPipelinesKHR(
-          idevice.logicalDevice,
-          VK_NULL_HANDLE,
-          idevice.pipelineCache,
-          1,
-          &rtPipelineCreateInfo,
-          nullptr,
-          &library.pipeline
+      return idevice.table.vkCreateRayTracingPipelinesKHR(
+        idevice.logicalDevice,
+        VK_NULL_HANDLE,
+        VK_NULL_HANDLE,
+        1,
+        &createInfo,
+        nullptr,
+        &library.pipeline
       );
-    }
+    };
+
+    VkResult result = cgpuCreatePipelineWithCache<VkRayTracingPipelineCreateInfoKHR>(
+      idevice,
+      rtPipelineCreateInfo,
+      rtPipelineCreateInfo.flags,
+      &library.pipeline,
+      createFun
+    );
     CGPU_VK_CHK(result, "failed to create RT pipeline library");
   }
 
@@ -2229,19 +2904,25 @@ namespace gtl
       .basePipelineIndex = -1
     };
 
-    VkResult result;
+    auto createFun = [&](VkComputePipelineCreateInfo& createInfo)
     {
-      std::lock_guard<std::mutex> lock(*idevice.pipelineCacheMutex);
-
-      result = idevice.table.vkCreateComputePipelines(
+      return idevice.table.vkCreateComputePipelines(
         idevice.logicalDevice,
-        idevice.pipelineCache,
+        VK_NULL_HANDLE,
         1,
-        &pipelineCreateInfo,
+        &createInfo,
         nullptr,
         &ipipeline->pipeline
       );
-    }
+    };
+
+    VkResult result = cgpuCreatePipelineWithCache<VkComputePipelineCreateInfo>(
+      idevice,
+      pipelineCreateInfo,
+      pipelineCreateInfo.flags,
+      &ipipeline->pipeline,
+      createFun
+    );
     CGPU_VK_CHK(result, "failed to create compute pipeline");
 
     if (ctx->debugUtilsEnabled && createInfo.debugName)
@@ -2591,20 +3272,26 @@ namespace gtl
         .basePipelineIndex = -1
       };
 
-      VkResult result;
+      auto createFun = [&](VkRayTracingPipelineCreateInfoKHR& createInfo)
       {
-        std::lock_guard<std::mutex> lock(*idevice.pipelineCacheMutex);
-
-        result = idevice.table.vkCreateRayTracingPipelinesKHR(
+        return idevice.table.vkCreateRayTracingPipelinesKHR(
           idevice.logicalDevice,
           VK_NULL_HANDLE,
-          idevice.pipelineCache,
+          VK_NULL_HANDLE,
           1,
-          &rtPipelineCreateInfo,
+          &createInfo,
           nullptr,
           &ipipeline->pipeline
         );
-      }
+      };
+
+      VkResult result = cgpuCreatePipelineWithCache<VkRayTracingPipelineCreateInfoKHR>(
+        idevice,
+        rtPipelineCreateInfo,
+        rtPipelineCreateInfo.flags,
+        &ipipeline->pipeline,
+        createFun
+      );
       CGPU_VK_CHK(result, "failed to create RT pipeline");
 
       ipipeline->bindPoint = VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR;

@@ -35,6 +35,7 @@ else()
     CGPU_IMPL_LIBRARIES
       volk
       VulkanMemoryAllocator
+      xxHash
   )
 endif()
 
