@@ -43,10 +43,20 @@ namespace gtl
   {
     std::replace(path.begin(), path.end(), '\\', '/');
 
-    if (path.size() > 2 && path[0] == '/' && path[2] == ':')
+#ifdef _WIN32
+    // HdMtlx emits Windows drive paths as "/C/Users/..." without a colon.
+    if (path.size() >= 3 && path[0] == '/' &&
+        ((path[1] >= 'A' && path[1] <= 'Z') || (path[1] >= 'a' && path[1] <= 'z')) &&
+        path[2] == '/')
+    {
+      path.erase(0, 1);
+      path.insert(1, ":");
+    }
+    else if (path.size() > 2 && path[0] == '/' && path[2] == ':')
     {
       path.erase(0, 1);
     }
+#endif
 
     return path;
   }
