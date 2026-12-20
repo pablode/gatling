@@ -18,41 +18,24 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
-#include <filesystem>
 #include <array>
 #include <half.h>
 
+#include <gtl/gb/File.h>
+#include <gtl/gb/Fmt.h>
+
 #include "Imgio.h"
 
-namespace fs = std::filesystem;
 using namespace gtl;
-
-bool _ReadFile(const fs::path& filePath, std::vector<uint8_t>& data)
-{
-  std::ifstream file(filePath, std::ios_base::in | std::ios_base::binary);
-  if (!file.is_open())
-  {
-    return false;
-  }
-  file.seekg(0, std::ios_base::end);
-  std::streampos size = file.tellg();
-  if (size <= 0)
-  {
-    return false;
-  }
-  file.seekg(0, std::ios_base::beg);
-  data.resize((size_t) size);
-  file.read((char*) data.data(), (std::streamsize) data.size());
-  return file.good();
-}
 
 void _LoadImage(const char* fileName, const std::vector<uint8_t>& ref,
                 ImgioLoadFlags flags = ImgioLoadFlags::None)
 {
   ImgioImage img;
   std::vector<uint8_t> fileData;
+  std::string filePath = GB_FMT("{}/{}", IMGIO_TESTENV_DIR, fileName);
 
-  REQUIRE(_ReadFile(fs::path(IMGIO_TESTENV_DIR) / fileName, fileData));
+  REQUIRE(gbFileRead(filePath.c_str(), fileData));
   CHECK_EQ(ImgioLoadImage(&fileData[0], fileData.size(), &img, flags), ImgioError::None);
   CHECK_EQ(img.data, ref);
 }
@@ -62,8 +45,9 @@ void _LoadImageHdr(const char* fileName, const std::vector<half>& ref,
 {
   ImgioImage img;
   std::vector<uint8_t> fileData;
+  std::string filePath = GB_FMT("{}/{}", IMGIO_TESTENV_DIR, fileName);
 
-  REQUIRE(_ReadFile(fs::path(IMGIO_TESTENV_DIR) / fileName, fileData));
+  REQUIRE(gbFileRead(filePath.c_str(), fileData));
   REQUIRE_EQ(ImgioLoadImage(&fileData[0], fileData.size(), &img, flags | ImgioLoadFlags::KeepHdr), ImgioError::None);
   CHECK_EQ(img.format, ImgioFormat::Rgba16Float);
 
