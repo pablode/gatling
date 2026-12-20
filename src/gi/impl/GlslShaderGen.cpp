@@ -323,9 +323,9 @@ namespace gtl
     {
       stitcher.appendDefine("SCENE_TRANSFORMS");
     }
-    if (params.hasUdimTextures)
+    if (params.needsTextureLut)
     {
-      stitcher.appendDefine("HAS_UDIM_TEXTURES");
+      stitcher.appendDefine("NEEDS_TEXTURE_LUT");
     }
 
     fs::path filePath = m_shaderPath / params.baseFileName;
@@ -366,9 +366,9 @@ namespace gtl
     {
       stitcher.appendDefine("IS_ANIMATED");
     }
-    if (params.hasUdimTextures)
+    if (params.needsTextureLut)
     {
-      stitcher.appendDefine("HAS_UDIM_TEXTURES");
+      stitcher.appendDefine("NEEDS_TEXTURE_LUT");
     }
 
     fs::path filePath = m_shaderPath / params.baseFileName;
