@@ -37,28 +37,40 @@ float apply_wrap_and_crop(float coord, int wrap, vec2 crop, int res)
     return coord * (crop.y - crop.x) + crop.x;
 }
 
-vec4 apply_channel_fallbacks(vec4 texel, TextureInfo info)
+vec4 apply_channel_map(vec4 texel, TextureInfo info)
 {
-    if (info.channelCount < 4u)
+    if (info.channelMap == 0x03020100u)
     {
-        texel.a = info.fallbackValues.a;
-
-        if (info.channelCount < 3u)
-        {
-            texel.b = info.fallbackValues.b;
-        }
-
-        if (info.channelCount < 2u)
-        {
-            texel.g = info.fallbackValues.g;
-        }
-
-        if (info.channelCount < 1u)
-        {
-            texel.r = info.fallbackValues.r;
-        }
+        return texel;
     }
-    return texel;
+
+    vec4 result = info.fallbackValues;
+
+    uint src = info.channelMap & 0xFFu;
+    if (src != 0xFFu)
+    {
+        result.r = texel[int(src)];
+    }
+
+    src = (info.channelMap >> 8) & 0xFFu;
+    if (src != 0xFFu)
+    {
+        result.g = texel[int(src)];
+    }
+
+    src = (info.channelMap >> 16) & 0xFFu;
+    if (src != 0xFFu)
+    {
+        result.b = texel[int(src)];
+    }
+
+    src = (info.channelMap >> 24) & 0xFFu;
+    if (src != 0xFFu)
+    {
+        result.a = texel[int(src)];
+    }
+
+    return result;
 }
 
 bool tex_texture_isvalid(int tex)
@@ -250,7 +262,7 @@ vec4 tex_lookup_float4_2d(int tex, vec2 coord, int wrap_u, int wrap_v, vec2 crop
     ASSERT(array_idx <= ubo.maxTextureIndex, "Error: invalid texture index");
     vec4 texel = texture(sampler2D(textures_2d[nonuniformEXT(array_idx)], tex_sampler), coord);
 #if defined(NEEDS_TEXTURE_LUT)
-    texel = apply_channel_fallbacks(texel, info);
+    texel = apply_channel_map(texel, info);
 #endif
     return texel;
 }
@@ -309,7 +321,7 @@ vec4 tex_texel_float4_2d(int tex, ivec2 coord, ivec2 uv_tile, float frame)
     ASSERT(array_idx <= ubo.maxTextureIndex, "Error: invalid texture index");
     vec4 texel = texelFetch(sampler2D(textures_2d[nonuniformEXT(array_idx)], tex_sampler), coord, mipmap_level);
 #if defined(NEEDS_TEXTURE_LUT)
-    texel = apply_channel_fallbacks(texel, info);
+    texel = apply_channel_map(texel, info);
 #endif
     return texel;
 }

@@ -1636,7 +1636,7 @@ cleanup:
           rp::TextureInfo& texInfo = gpuData.textureInfos[r];
           uint32_t imageIndex = gpuData.texOffsetAllocation.offset + imageOffset;
 
-          if (resource.uvtileWidth > 0 || resource.channelCount < 4)
+          if (resource.uvtileWidth > 0 || resource.channelMap != GI_CHANNEL_MAP_IDENTITY)
           {
             gpuData.needsTextureLut = true;
           }
@@ -1655,7 +1655,11 @@ cleanup:
           texInfo.uvtileWidthAndHeight =
             resource.uvtileWidth | (resource.uvtileHeight << rp::TEXTURE_INFO_UVTILE_HEIGHT_SHIFT);
 
-          texInfo.channelCount = resource.channelCount;
+          texInfo.channelMap =
+            uint32_t(resource.channelMap[0]) |
+            (uint32_t(resource.channelMap[1]) << 8) |
+            (uint32_t(resource.channelMap[2]) << 16) |
+            (uint32_t(resource.channelMap[3]) << 24);
           texInfo.padding0 = 0;
 
           if (const auto* uintFallbacks = std::get_if<std::array<uint32_t, 4>>(&resource.fallbacks))

@@ -558,10 +558,10 @@ namespace
     }
   }
 
-  // Only trailing constant channels can be dropped without shifting data channels. Constant
-  // channels that are followed by data channels ('gaps') are kept.
-  void _DropTrailingConstantChannels(ImgioImage& image, GiTextureChannelInfo& channelInfo)
+  void _DropConstantChannels(ImgioImage& image, GiTextureChannelInfo& channelInfo)
   {
+    constexpr static const uint32_t CHANNEL_INVALID = 0xFFu;
+
     channelInfo = GiTextureChannelInfo{};
 
     uint32_t channelBytes = ImgioGetFormatComponentSize(image.format);
@@ -579,57 +579,89 @@ namespace
       return;
     }
 
-    uint32_t keepCount = channelCount;
-    while (keepCount > 1 && _IsChannelConstant(image, keepCount - 1, channelBytes, bytesPerPixel))
+    bool keepChannel[4] = {};
+    uint32_t constantCount = 0;
+    for (uint32_t c = 0; c < channelCount; c++)
     {
-      keepCount--;
+      bool constant = _IsChannelConstant(image, c, channelBytes, bytesPerPixel);
+      keepChannel[c] = !constant;
+      constantCount += constant ? 1 : 0;
     }
 
-    bool canKeepThreeChannels = image.format == ImgioFormat::Rgba8Unorm;
-
-    if (keepCount == channelCount || (keepCount == 3 && !canKeepThreeChannels))
+    if (constantCount == 0)
     {
       return;
     }
 
-    // Channels >= keepCount are implicitly zero, except for alpha which defaults to one.
-    if (channelBytes == 1)
+    if (constantCount == channelCount)
     {
-      std::array<uint32_t, 4> fallbacks = { 0, 0, 0, 255 };
-      for (uint32_t c = keepCount; c < channelCount; c++)
-      {
-        fallbacks[c] = image.data[c];
-      }
-      channelInfo.fallbacks = fallbacks;
+      keepChannel[0] = true;
     }
-    else
+
+    std::array<uint8_t, 4> channelMap = { 0, 1, 2, 3 };
+    std::array<uint32_t, 4> uintFallbacks = { 0, 0, 0, 255 };
+    std::array<float, 4> floatFallbacks = { 0.0f, 0.0f, 0.0f, 1.0f };
+
+    uint32_t keptCount = 0;
+    for (uint32_t c = 0; c < 4; c++)
     {
-      std::array<float, 4> fallbacks = { 0.0f, 0.0f, 0.0f, 1.0f };
-      for (uint32_t c = keepCount; c < channelCount; c++)
+      if (c < channelCount && keepChannel[c])
+      {
+        channelMap[c] = uint8_t(keptCount++);
+        continue;
+      }
+
+      channelMap[c] = uint8_t(CHANNEL_INVALID);
+
+      if (c >= channelCount)
+      {
+        continue;
+      }
+
+      if (channelBytes == 1)
+      {
+        uintFallbacks[c] = image.data[c];
+      }
+      else
       {
         uint16_t raw;
         memcpy(&raw, image.data.data() + c * channelBytes, sizeof(uint16_t));
-        fallbacks[c] = _HalfToFloat(raw);
+        floatFallbacks[c] = _HalfToFloat(raw);
       }
-      channelInfo.fallbacks = fallbacks;
     }
 
-    size_t compactBytesPerPixel = keepCount * channelBytes;
+    if (channelBytes == 1)
+    {
+      channelInfo.fallbacks = uintFallbacks;
+    }
+    else
+    {
+      channelInfo.fallbacks = floatFallbacks;
+    }
+
+    channelInfo.channelMap = channelMap;
+
+    size_t compactBytesPerPixel = keptCount * channelBytes;
     std::vector<uint8_t> compactData(pixelCount * compactBytesPerPixel);
 
     const uint8_t* src = image.data.data();
     uint8_t* dst = compactData.data();
     for (size_t i = 0; i < pixelCount; i++)
     {
-      memcpy(dst, src, compactBytesPerPixel);
+      for (uint32_t c = 0; c < channelCount; c++)
+      {
+        if (keepChannel[c])
+        {
+          memcpy(dst, src + c * channelBytes, channelBytes);
+          dst += channelBytes;
+        }
+      }
       src += bytesPerPixel;
-      dst += compactBytesPerPixel;
     }
 
-    image.format = _CompactImageFormat(image.format, keepCount);
+    image.format = _CompactImageFormat(image.format, keptCount);
     image.size = compactData.size();
     image.data = std::move(compactData);
-    channelInfo.channelCount = keepCount;
   }
 
   bool _ReadImage(const char* filePath, GiAssetReader& assetReader, ImgioImage* img,
@@ -653,13 +685,12 @@ namespace
       assert(channelInfo);
 
       uint32_t channelCount = ImgioGetFormatChannelCount(img->format);
+      _DropConstantChannels(*img, *channelInfo);
 
-      _DropTrailingConstantChannels(*img, *channelInfo);
-
-      uint32_t newChannelCount = ImgioGetFormatChannelCount(img->format);
-      if (newChannelCount != channelCount)
+      if (channelInfo->channelMap != GI_CHANNEL_MAP_IDENTITY)
       {
-        GB_DEBUG("dropped constant channels of \"{}\" ({} -> {})", filePath, channelCount, newChannelCount);
+        uint32_t newChannelCount = ImgioGetFormatChannelCount(img->format);
+        GB_DEBUG("remapped channels of \"{}\" ({} -> {})", filePath, channelCount, newChannelCount);
       }
     }
 
@@ -934,7 +965,7 @@ namespace gtl
     uint32_t componentSize = ImgioGetFormatComponentSize(image->format);
     uint32_t channelCount = ImgioGetFormatChannelCount(image->format);
     bool expandGreyscale = m_greyscaleChannelToRgb &&
-                           channelInfo.channelCount == 4 &&
+                           channelInfo.channelMap == GI_CHANNEL_MAP_IDENTITY &&
                            (image->format == ImgioFormat::R8Unorm ||
                             image->format == ImgioFormat::R16Float ||
                             imageData.format == ImgioFormat::Rg8Unorm);
@@ -1526,7 +1557,7 @@ namespace gtl
 
           const GiTextureChannelInfo& channelInfo = loadRequests[requestIndex].channelInfo;
           resource.fallbacks = channelInfo.fallbacks;
-          resource.channelCount = channelInfo.channelCount;
+          resource.channelMap = channelInfo.channelMap;
         }
       }
 
@@ -1570,6 +1601,11 @@ namespace
     REQUIRE(fallbacks);
     return { (*fallbacks)[0], (*fallbacks)[1], (*fallbacks)[2], (*fallbacks)[3] };
   }
+
+  std::array<uint8_t, 4> _ChannelMap(uint8_t r, uint8_t g, uint8_t b, uint8_t a)
+  {
+    return { r, g, b, a };
+  }
 }
 
 TEST_CASE("TextureManager.DropConstantAlphaChannelOfRgbaImage")
@@ -1577,15 +1613,15 @@ TEST_CASE("TextureManager.DropConstantAlphaChannelOfRgbaImage")
   ImgioImage image = _MakeTestImage({ 1, 2, 3, 10,  4, 5, 6, 10 });
   GiTextureChannelInfo channelInfo;
 
-  _DropTrailingConstantChannels(image, channelInfo);
+  _DropConstantChannels(image, channelInfo);
 
   CHECK(image.format == ImgioFormat::Rgb8Unorm);
   CHECK_EQ(image.data, (std::vector<uint8_t>{ 1, 2, 3, 4, 5, 6 }));
-  CHECK_EQ(channelInfo.channelCount, 3u);
+  CHECK_EQ(channelInfo.channelMap, _ChannelMap(0, 1, 2, 0xFF));
   CHECK_EQ(_UintFallbacks(channelInfo), (std::vector<uint32_t>{ 0, 0, 0, 10 }));
 }
 
-TEST_CASE("TextureManager.KeepConstantAlphaChannelOfFloatImage")
+TEST_CASE("TextureManager.DropConstantAlphaChannelOfFloatImage")
 {
   ImgioImage image = _MakeTestImage({
     0x00, 0x3C, 0x00, 0x40, 0x00, 0x38, 0x00, 0x3C,
@@ -1593,11 +1629,15 @@ TEST_CASE("TextureManager.KeepConstantAlphaChannelOfFloatImage")
   }, ImgioFormat::Rgba16Float);
   GiTextureChannelInfo channelInfo;
 
-  _DropTrailingConstantChannels(image, channelInfo);
+  _DropConstantChannels(image, channelInfo);
 
-  CHECK(image.format == ImgioFormat::Rgba16Float);
-  CHECK_EQ(image.data.size(), 16u);
-  CHECK_EQ(channelInfo.channelCount, 4u);
+  CHECK(image.format == ImgioFormat::Rgb16Float);
+  CHECK_EQ(image.data.size(), 12u);
+  CHECK_EQ(channelInfo.channelMap, _ChannelMap(0, 1, 2, 0xFF));
+
+  const auto* fallbacks = std::get_if<std::array<float, 4>>(&channelInfo.fallbacks);
+  REQUIRE(fallbacks);
+  CHECK_EQ((*fallbacks)[3], 1.0f);
 }
 
 TEST_CASE("TextureManager.DropTrailingConstantChannels")
@@ -1606,25 +1646,40 @@ TEST_CASE("TextureManager.DropTrailingConstantChannels")
   ImgioImage image = _MakeTestImage({ 1, 2, 50, 200,  3, 4, 50, 200 });
   GiTextureChannelInfo channelInfo;
 
-  _DropTrailingConstantChannels(image, channelInfo);
+  _DropConstantChannels(image, channelInfo);
 
   CHECK(image.format == ImgioFormat::Rg8Unorm);
   CHECK_EQ(image.data, (std::vector<uint8_t>{ 1, 2, 3, 4 }));
-  CHECK_EQ(channelInfo.channelCount, 2u);
+  CHECK_EQ(channelInfo.channelMap, _ChannelMap(0, 1, 0xFF, 0xFF));
   CHECK_EQ(_UintFallbacks(channelInfo), (std::vector<uint32_t>{ 0, 0, 50, 200 }));
 }
 
-TEST_CASE("TextureManager.KeepConstantChannelsFollowedByDataChannels")
+TEST_CASE("TextureManager.DropSandwichedConstantChannel")
 {
-  // Green is constant but followed by data channels, so it is kept.
+  // Green is constant but followed by data channels.
   ImgioImage image = _MakeTestImage({ 1, 70, 3, 10,  4, 70, 6, 11 });
   GiTextureChannelInfo channelInfo;
 
-  _DropTrailingConstantChannels(image, channelInfo);
+  _DropConstantChannels(image, channelInfo);
 
-  CHECK(image.format == ImgioFormat::Rgba8Unorm);
-  CHECK_EQ(image.data.size(), 8u);
-  CHECK_EQ(channelInfo.channelCount, 4u);
+  CHECK(image.format == ImgioFormat::Rgb8Unorm);
+  CHECK_EQ(image.data, (std::vector<uint8_t>{ 1, 3, 10, 4, 6, 11 }));
+  CHECK_EQ(channelInfo.channelMap, _ChannelMap(0, 0xFF, 1, 2));
+  CHECK_EQ(_UintFallbacks(channelInfo), (std::vector<uint32_t>{ 0, 70, 0, 255 }));
+}
+
+TEST_CASE("TextureManager.DropSandwichedDataChannels")
+{
+  // D C D C: only red and blue contain data.
+  ImgioImage image = _MakeTestImage({ 1, 20, 3, 40,  5, 20, 6, 40 });
+  GiTextureChannelInfo channelInfo;
+
+  _DropConstantChannels(image, channelInfo);
+
+  CHECK(image.format == ImgioFormat::Rg8Unorm);
+  CHECK_EQ(image.data, (std::vector<uint8_t>{ 1, 3, 5, 6 }));
+  CHECK_EQ(channelInfo.channelMap, _ChannelMap(0, 0xFF, 1, 0xFF));
+  CHECK_EQ(_UintFallbacks(channelInfo), (std::vector<uint32_t>{ 0, 20, 0, 40 }));
 }
 
 TEST_CASE("TextureManager.DropConstantChannelSuffix")
@@ -1633,11 +1688,11 @@ TEST_CASE("TextureManager.DropConstantChannelSuffix")
   ImgioImage image = _MakeTestImage({ 1, 70, 80, 90,  5, 70, 80, 90 });
   GiTextureChannelInfo channelInfo;
 
-  _DropTrailingConstantChannels(image, channelInfo);
+  _DropConstantChannels(image, channelInfo);
 
   CHECK(image.format == ImgioFormat::R8Unorm);
   CHECK_EQ(image.data, (std::vector<uint8_t>{ 1, 5 }));
-  CHECK_EQ(channelInfo.channelCount, 1u);
+  CHECK_EQ(channelInfo.channelMap, _ChannelMap(0, 0xFF, 0xFF, 0xFF));
   CHECK_EQ(_UintFallbacks(channelInfo), (std::vector<uint32_t>{ 0, 70, 80, 90 }));
 }
 
@@ -1646,12 +1701,50 @@ TEST_CASE("TextureManager.DropConstantChannelOfRgbImage")
   ImgioImage image = _MakeTestImage({ 1, 2, 50,  3, 4, 50 }, ImgioFormat::Rgb8Unorm);
   GiTextureChannelInfo channelInfo;
 
-  _DropTrailingConstantChannels(image, channelInfo);
+  _DropConstantChannels(image, channelInfo);
 
   CHECK(image.format == ImgioFormat::Rg8Unorm);
   CHECK_EQ(image.data, (std::vector<uint8_t>{ 1, 2, 3, 4 }));
-  CHECK_EQ(channelInfo.channelCount, 2u);
+  CHECK_EQ(channelInfo.channelMap, _ChannelMap(0, 1, 0xFF, 0xFF));
   CHECK_EQ(_UintFallbacks(channelInfo), (std::vector<uint32_t>{ 0, 0, 50, 255 }));
+}
+
+TEST_CASE("TextureManager.DropLeadingConstantChannelOfRgbImage")
+{
+  ImgioImage image = _MakeTestImage({ 70, 2, 3,  70, 5, 6 }, ImgioFormat::Rgb8Unorm);
+  GiTextureChannelInfo channelInfo;
+
+  _DropConstantChannels(image, channelInfo);
+
+  CHECK(image.format == ImgioFormat::Rg8Unorm);
+  CHECK_EQ(image.data, (std::vector<uint8_t>{ 2, 3, 5, 6 }));
+  CHECK_EQ(channelInfo.channelMap, _ChannelMap(0xFF, 0, 1, 0xFF));
+  CHECK_EQ(_UintFallbacks(channelInfo), (std::vector<uint32_t>{ 70, 0, 0, 255 }));
+}
+
+TEST_CASE("TextureManager.DropLeadingConstantChannelOfRgbaImage")
+{
+  ImgioImage image = _MakeTestImage({ 70, 2, 3, 4,  70, 5, 6, 7 });
+  GiTextureChannelInfo channelInfo;
+
+  _DropConstantChannels(image, channelInfo);
+
+  CHECK(image.format == ImgioFormat::Rgb8Unorm);
+  CHECK_EQ(image.data, (std::vector<uint8_t>{ 2, 3, 4, 5, 6, 7 }));
+  CHECK_EQ(channelInfo.channelMap, _ChannelMap(0xFF, 0, 1, 2));
+  CHECK_EQ(_UintFallbacks(channelInfo), (std::vector<uint32_t>{ 70, 0, 0, 255 }));
+}
+
+TEST_CASE("TextureManager.KeepImageWithoutConstantChannels")
+{
+  ImgioImage image = _MakeTestImage({ 1, 2, 3, 4,  5, 6, 7, 8 });
+  GiTextureChannelInfo channelInfo;
+
+  _DropConstantChannels(image, channelInfo);
+
+  CHECK(image.format == ImgioFormat::Rgba8Unorm);
+  CHECK_EQ(image.data, (std::vector<uint8_t>{ 1, 2, 3, 4, 5, 6, 7, 8 }));
+  CHECK_EQ(channelInfo.channelMap, GI_CHANNEL_MAP_IDENTITY);
 }
 
 TEST_CASE("TextureManager.DropConstantChannelsOfFloatImage")
@@ -1663,10 +1756,10 @@ TEST_CASE("TextureManager.DropConstantChannelsOfFloatImage")
   }, ImgioFormat::Rgba16Float);
   GiTextureChannelInfo channelInfo;
 
-  _DropTrailingConstantChannels(image, channelInfo);
+  _DropConstantChannels(image, channelInfo);
 
   CHECK(image.format == ImgioFormat::Rg16Float);
-  CHECK_EQ(channelInfo.channelCount, 2u);
+  CHECK_EQ(channelInfo.channelMap, _ChannelMap(0, 1, 0xFF, 0xFF));
 
   const auto* fallbacks = std::get_if<std::array<float, 4>>(&channelInfo.fallbacks);
   REQUIRE(fallbacks);
@@ -1679,11 +1772,11 @@ TEST_CASE("TextureManager.KeepSingleChannelImage")
   ImgioImage image = _MakeTestImage({ 1, 2 }, ImgioFormat::R8Unorm);
   GiTextureChannelInfo channelInfo;
 
-  _DropTrailingConstantChannels(image, channelInfo);
+  _DropConstantChannels(image, channelInfo);
 
   CHECK(image.format == ImgioFormat::R8Unorm);
   CHECK_EQ(image.data, (std::vector<uint8_t>{ 1, 2 }));
-  CHECK_EQ(channelInfo.channelCount, 4u);
+  CHECK_EQ(channelInfo.channelMap, _ChannelMap(0, 1, 2, 3));
 }
 
 TEST_CASE("TextureManager.DropConstantChannelsOfFullyConstantImage")
@@ -1692,13 +1785,13 @@ TEST_CASE("TextureManager.DropConstantChannelsOfFullyConstantImage")
   ImgioImage image = _MakeTestImage({ 10, 20, 30, 40,  10, 20, 30, 40 });
   GiTextureChannelInfo channelInfo;
 
-  _DropTrailingConstantChannels(image, channelInfo);
+  _DropConstantChannels(image, channelInfo);
 
   CHECK_EQ(image.width, 2u);
   CHECK_EQ(image.height, 1u);
   CHECK(image.format == ImgioFormat::R8Unorm);
   CHECK_EQ(image.data, (std::vector<uint8_t>{ 10, 10 }));
-  CHECK_EQ(channelInfo.channelCount, 1u);
+  CHECK_EQ(channelInfo.channelMap, _ChannelMap(0, 0xFF, 0xFF, 0xFF));
   CHECK_EQ(_UintFallbacks(channelInfo), (std::vector<uint32_t>{ 0, 20, 30, 40 }));
 }
 #endif

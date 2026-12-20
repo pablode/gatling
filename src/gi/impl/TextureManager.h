@@ -36,12 +36,14 @@ namespace gtl
 
   using GiImagePtr = std::shared_ptr<CgpuImage>;
 
+  constexpr static const std::array<uint8_t, 4> GI_CHANNEL_MAP_IDENTITY = { 0, 1, 2, 3 };
+
   using GiChannelFallbacks = std::variant<std::array<float, 4>, std::array<uint32_t, 4>>;
 
   struct GiTextureChannelInfo
   {
     GiChannelFallbacks fallbacks = std::array<float, 4>{ 0.0f, 0.0f, 0.0f, 0.0f };
-    uint32_t channelCount = 4;
+    std::array<uint8_t, 4> channelMap = GI_CHANNEL_MAP_IDENTITY;
   };
 
   struct GiTextureResource
@@ -53,7 +55,7 @@ namespace gtl
     uint32_t uvtileHeight = 0;
     bool isNormalMap = false;
     GiChannelFallbacks fallbacks = std::array<float, 4>{ 0.0f, 0.0f, 0.0f, 0.0f };
-    uint32_t channelCount = 4;
+    std::array<uint8_t, 4> channelMap = GI_CHANNEL_MAP_IDENTITY;
   };
 
   class GiTextureManager

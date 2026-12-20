@@ -155,9 +155,9 @@ struct TextureInfo
 {
   GI_UINT imageIndexAndUvtileMin; // imageIndex:16 | uvtileMinU:8 | uvtileMinV:8
   GI_UINT uvtileWidthAndHeight;   // uvtileWidth:16 | uvtileHeight:16
-  GI_UINT channelCount;           // number of channels stored in the texture
+  GI_UINT channelMap;             // 4x8 bit output channel remapping / 0xFF = fallback
   GI_UINT padding0;
-  GI_VEC4 fallbackValues;         // values for channels beyond channelCount
+  GI_VEC4 fallbackValues;         // values for output channels marked invalid in channelMap
 };
 #ifdef __cplusplus
 static_assert(sizeof(TextureInfo) == 32);
