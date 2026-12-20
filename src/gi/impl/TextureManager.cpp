@@ -738,8 +738,28 @@ namespace
     return sourceUsage;
   }
 
+  void _ApplyGreyscaleChannelMap(const ImgioImage& image, GiTextureChannelInfo& channelInfo)
+  {
+    if (channelInfo.channelMap != GI_CHANNEL_MAP_IDENTITY)
+    {
+      return;
+    }
+
+    if (image.format == ImgioFormat::R8Unorm)
+    {
+      channelInfo.channelMap = { 0, 0, 0, 0xFF };
+      channelInfo.fallbacks = std::array<uint32_t, 4>{ 0, 0, 0, 255 };
+    }
+    else if (image.format == ImgioFormat::Rg8Unorm)
+    {
+      channelInfo.channelMap = { 0, 0, 0, 1 };
+      channelInfo.fallbacks = std::array<uint32_t, 4>{ 0, 0, 0, 255 };
+    }
+  }
+
   bool _ReadImage(const char* filePath, GiAssetReader& assetReader, ImgioImage* img,
-                  bool compactChannels, uint8_t usedChannels, GiTextureChannelInfo* channelInfo)
+                  bool compactChannels, uint8_t usedChannels, bool greyscaleChannelToRgb,
+                  GiTextureChannelInfo* channelInfo)
   {
     GiAsset* asset = assetReader.open(filePath);
     if (!asset)
@@ -754,31 +774,39 @@ namespace
 
     assetReader.close(asset);
 
-    if (loadResult && compactChannels && !_IsBlockCompressedFormat(img->format))
+    if (loadResult && !_IsBlockCompressedFormat(img->format))
     {
-      assert(channelInfo);
-
-      uint32_t channelCount = ImgioGetFormatChannelCount(img->format);
-      std::array<GiChannelUsage, 4> sourceUsage = _DropConstantChannels(*img, usedChannels, *channelInfo);
-
-      if (channelInfo->channelMap != GI_CHANNEL_MAP_IDENTITY)
+      if (compactChannels)
       {
-        std::array<GiChannelUsage, 4> resultUsage;
-        resultUsage.fill(GiChannelUsage::Unused);
+        assert(channelInfo);
 
-        for (uint32_t c = 0; c < 4; c++)
+        uint32_t channelCount = ImgioGetFormatChannelCount(img->format);
+        std::array<GiChannelUsage, 4> sourceUsage = _DropConstantChannels(*img, usedChannels, *channelInfo);
+
+        if (channelInfo->channelMap != GI_CHANNEL_MAP_IDENTITY)
         {
-          uint8_t src = channelInfo->channelMap[c];
-          if (src != 0xFF)
-          {
-            resultUsage[src] = sourceUsage[c];
-          }
-        }
+          std::array<GiChannelUsage, 4> resultUsage;
+          resultUsage.fill(GiChannelUsage::Unused);
 
-        uint32_t newChannelCount = ImgioGetFormatChannelCount(img->format);
-        GB_DEBUG("remapped channels of \"{}\" ({} -> {})", filePath,
-          _ChannelUsageToString(sourceUsage, channelCount),
-          _ChannelUsageToString(resultUsage, newChannelCount));
+          for (uint32_t c = 0; c < 4; c++)
+          {
+            uint8_t src = channelInfo->channelMap[c];
+            if (src != 0xFF)
+            {
+              resultUsage[src] = sourceUsage[c];
+            }
+          }
+
+          uint32_t newChannelCount = ImgioGetFormatChannelCount(img->format);
+          GB_DEBUG("remapped channels of \"{}\" ({} -> {})", filePath,
+            _ChannelUsageToString(sourceUsage, channelCount),
+            _ChannelUsageToString(resultUsage, newChannelCount));
+        }
+      }
+
+      if (greyscaleChannelToRgb && channelInfo)
+      {
+        _ApplyGreyscaleChannelMap(*img, *channelInfo);
       }
     }
 
@@ -1251,7 +1279,8 @@ namespace gtl
     McImageMetadata imageMetadata;
 
     ImgioImage imageData;
-    if (!_ReadImage(filePath, m_assetReader, &imageData, false, imageMetadata.usedChannels, nullptr) ||
+    if (!_ReadImage(filePath, m_assetReader, &imageData, false, imageMetadata.usedChannels,
+                    m_greyscaleChannelToRgb, nullptr) ||
         imageData.format == ImgioFormat::Unsupported)
     {
       return nullptr;
@@ -1503,7 +1532,8 @@ namespace gtl
         LoadRequest& request = loadRequests[i];
 
         bool success = _ReadImage(request.path.c_str(), m_assetReader, &request.imageData,
-                                  request.compactChannels, request.imageMetadata.usedChannels, &request.channelInfo) &&
+                                  request.compactChannels, request.imageMetadata.usedChannels, m_greyscaleChannelToRgb,
+                                  &request.channelInfo) &&
                        request.imageData.format != ImgioFormat::Unsupported;
 
         if (success)
