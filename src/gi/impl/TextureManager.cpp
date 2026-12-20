@@ -284,6 +284,105 @@ namespace
     }
   }
 
+  // Tangent-space normal maps encode unit vectors in RGB.
+  bool _IsLikelyNormalMap(const ImgioImage& image)
+  {
+    if (image.width == 0 || image.height == 0 || _IsBlockCompressedFormat(image.format))
+    {
+      return false;
+    }
+
+    constexpr static const float UNIT_LENGTH_TOLERANCE = 0.10f;
+    constexpr static const float MIN_UNIT_LENGTH_FRACTION = 0.75f;
+    constexpr static const float MIN_CHANNEL_MEAN = 0.30f;
+    constexpr static const float MAX_CHANNEL_MEAN = 0.70f;
+    constexpr static const float MIN_BLUE_MEAN = 0.50f;
+
+    uint32_t componentSize = ImgioGetFormatComponentSize(image.format);
+    uint32_t channelCount = ImgioGetFormatChannelCount(image.format);
+
+    if (channelCount < 3 || channelCount > 4 || (componentSize != 1 && componentSize != 2))
+    {
+      return false;
+    }
+
+    size_t pixelCount = size_t(image.width) * image.height;
+    size_t pixelSize = size_t(channelCount) * componentSize;
+
+    float sumR = 0.0f;
+    float sumG = 0.0f;
+    float sumB = 0.0f;
+    uint64_t unitLengthCount = 0;
+    uint64_t sampleCount = 0;
+
+    const uint8_t* pixels = image.data.data();
+    size_t dataSize = image.data.size();
+
+    for (size_t pixelIndex = 0; pixelIndex < pixelCount; pixelIndex++)
+    {
+      size_t offset = pixelIndex * pixelSize;
+      if (offset + pixelSize > dataSize)
+      {
+        break;
+      }
+
+      const uint8_t* pixel = pixels + offset;
+      float r, g, b;
+
+      if (componentSize == 1)
+      {
+        r = float(pixel[0]) * (1.0f / 255.0f);
+        g = float(pixel[1]) * (1.0f / 255.0f);
+        b = float(pixel[2]) * (1.0f / 255.0f);
+      }
+      else
+      {
+        uint16_t rBits, gBits, bBits;
+        memcpy(&rBits, pixel + 0, sizeof(uint16_t));
+        memcpy(&gBits, pixel + 2, sizeof(uint16_t));
+        memcpy(&bBits, pixel + 4, sizeof(uint16_t));
+        r = _HalfToFloat(rBits);
+        g = _HalfToFloat(gBits);
+        b = _HalfToFloat(bBits);
+      }
+
+      sumR += r;
+      sumG += g;
+      sumB += b;
+
+      float x = r * 2.0f - 1.0f;
+      float y = g * 2.0f - 1.0f;
+      float z = b * 2.0f - 1.0f;
+      float length = std::sqrt(x * x + y * y + z * z);
+
+      if (std::fabs(length - 1.0f) < UNIT_LENGTH_TOLERANCE)
+      {
+        unitLengthCount++;
+      }
+      sampleCount++;
+    }
+
+    if (sampleCount == 0)
+    {
+      return false;
+    }
+
+    float invSampleCount = 1.0f / float(sampleCount);
+    float meanR = sumR * invSampleCount;
+    float meanG = sumG * invSampleCount;
+    float meanB = sumB * invSampleCount;
+    float unitLengthFraction = float(unitLengthCount) * invSampleCount;
+
+    if (meanR < MIN_CHANNEL_MEAN || meanR > MAX_CHANNEL_MEAN ||
+        meanG < MIN_CHANNEL_MEAN || meanG > MAX_CHANNEL_MEAN ||
+        meanB < MIN_BLUE_MEAN)
+    {
+      return false;
+    }
+
+    return unitLengthFraction > MIN_UNIT_LENGTH_FRACTION;
+  }
+
   // If all pixels have the same value, resize to 1x1
   void _TryCompactConstantImage(ImgioImage& image)
   {
@@ -665,7 +764,7 @@ namespace gtl
 
     for (const auto& pathImagePair : m_fileCache)
     {
-      if (GiImagePtr image = pathImagePair.second.lock(); image)
+      if (GiImagePtr image = pathImagePair.second.image.lock(); image)
       {
         cgpuDestroyImage(m_ctx, *image);
       }
@@ -698,7 +797,7 @@ namespace gtl
 
     if (cacheResult != m_fileCache.end())
     {
-      GiImagePtr image = cacheResult->second.lock();
+      GiImagePtr image = cacheResult->second.image.lock();
 
       if (image)
       {
@@ -743,7 +842,7 @@ namespace gtl
       return nullptr;
     }
 
-    m_fileCache[filePath] = std::weak_ptr<CgpuImage>(image);
+    m_fileCache[filePath] = { .image = std::weak_ptr<CgpuImage>(image), .isNormalMap = _IsLikelyNormalMap(imageData) };
 
     return image;
   }
@@ -818,7 +917,7 @@ namespace gtl
       loadRequests.push_back({ .path = path });
 
       auto cacheResult = m_fileCache.find(path);
-      if (cacheResult != m_fileCache.end() && cacheResult->second.lock())
+      if (cacheResult != m_fileCache.end() && cacheResult->second.image.lock())
       {
         GB_DEBUG("found image \"{}\" in cache", path);
         return index;
@@ -970,7 +1069,22 @@ namespace gtl
       auto cacheResult = m_fileCache.find(loadRequests[i].path);
       if (cacheResult != m_fileCache.end())
       {
-        requestImages[i] = cacheResult->second.lock();
+        requestImages[i] = cacheResult->second.image.lock();
+      }
+    }
+
+    std::vector<bool> requestIsNormalMap(loadRequests.size(), false);
+    for (size_t i = 0; i < loadRequests.size(); i++)
+    {
+      if (!requestImages[i])
+      {
+        continue;
+      }
+
+      auto cacheResult = m_fileCache.find(loadRequests[i].path);
+      if (cacheResult != m_fileCache.end())
+      {
+        requestIsNormalMap[i] = cacheResult->second.isNormalMap;
       }
     }
 
@@ -1049,6 +1163,11 @@ namespace gtl
         {
           GiImagePtr image = (requestIndex >= 0) ? requestImages[requestIndex] : nullptr;
 
+          if (requestIndex >= 0 && requestIsNormalMap[requestIndex])
+          {
+            resource.isNormalMap = true;
+          }
+
           if (!image)
           {
             image = fallbackImage;
@@ -1063,7 +1182,13 @@ namespace gtl
 
       if (!info.imageRequests.empty())
       {
-        image = requestImages[info.imageRequests[0]];
+        int32_t requestIndex = info.imageRequests[0];
+        image = requestImages[requestIndex];
+
+        if (requestIndex >= 0)
+        {
+          resource.isNormalMap = requestIsNormalMap[requestIndex];
+        }
       }
 
       if (!image)
