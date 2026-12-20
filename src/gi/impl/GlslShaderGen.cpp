@@ -237,7 +237,7 @@ namespace gtl
     return true;
   }
 
-  bool GiGlslShaderGen::generateMaterialInfo(const McMaterial& material, MaterialGenInfo& genInfo, bool needsAuxOutput)
+  bool GiGlslShaderGen::generateMaterialInfo(McMaterial& material, MaterialGenInfo& genInfo, bool needsAuxOutput)
   {
     const std::unordered_map<McDf, const char*> dfs = {
       { McDf::Scattering, "mdl_bsdf_scattering" },
@@ -258,6 +258,8 @@ namespace gtl
     {
       return false;
     }
+
+    material.imageMetadata = std::move(genResult.imageMetadata);
 
     return _MakeMaterialGenInfo(genResult, material.resourcePathPrefix, material.sceneDataNames,
                                 m_shaderPath, genInfo);

@@ -203,12 +203,18 @@ namespace gtl
     std::string subIdentifier;
     McOpacityClassification opacityClass;
     bool isAnimated;
-    if (!m_mtlxMdlCodeGen->translate(docStr, name, mdlSrc, subIdentifier, opacityClass, isAnimated, usdPreviewSurfacePresenceOverride))
+    McImageMetadataMap imageMetadataByPath;
+    if (!m_mtlxMdlCodeGen->translate(docStr, name, mdlSrc, subIdentifier, opacityClass, isAnimated, usdPreviewSurfacePresenceOverride, imageMetadataByPath))
     {
       return nullptr;
     }
 
-    return createFromMdlStr(mdlSrc, subIdentifier, opacityClass, isAnimated);
+    McMaterial* material = createFromMdlStr(mdlSrc, subIdentifier, opacityClass, isAnimated);
+    if (material)
+    {
+      material->mdlMaterial->imageMetadataByPath = std::move(imageMetadataByPath);
+    }
+    return material;
   }
 
   McMaterial* McFrontend::createFromMtlxDoc(const MaterialX::DocumentPtr doc, const char* name, bool usdPreviewSurfacePresenceOverride)
@@ -217,12 +223,18 @@ namespace gtl
     std::string subIdentifier;
     McOpacityClassification opacityClass;
     bool isAnimated;
-    if (!m_mtlxMdlCodeGen->translate(doc, name, mdlSrc, subIdentifier, opacityClass, isAnimated, usdPreviewSurfacePresenceOverride))
+    McImageMetadataMap imageMetadataByPath;
+    if (!m_mtlxMdlCodeGen->translate(doc, name, mdlSrc, subIdentifier, opacityClass, isAnimated, usdPreviewSurfacePresenceOverride, imageMetadataByPath))
     {
       return nullptr;
     }
 
-    return createFromMdlStr(mdlSrc, subIdentifier, opacityClass, isAnimated);
+    McMaterial* material = createFromMdlStr(mdlSrc, subIdentifier, opacityClass, isAnimated);
+    if (material)
+    {
+      material->mdlMaterial->imageMetadataByPath = std::move(imageMetadataByPath);
+    }
+    return material;
   }
 
   McMaterial* McFrontend::createFromMdlFile(const char* filePath, std::string_view subIdentifier, const McMaterialParameters& params)
@@ -252,7 +264,8 @@ namespace gtl
       .resourcePathPrefix = resourcePathPrefix,
       .mdlMaterial = mdlMaterial,
       .requiresSceneTransforms = compiledMaterial->depends_on_state_transform(),
-      .sceneDataNames = _ExtractSceneDataNames(compiledMaterial)
+      .sceneDataNames = _ExtractSceneDataNames(compiledMaterial),
+      .imageMetadata = {}
     };
   }
 
@@ -280,7 +293,8 @@ namespace gtl
       .resourcePathPrefix = "", // no source file
       .mdlMaterial = mdlMaterial,
       .requiresSceneTransforms = compiledMaterial->depends_on_state_transform(),
-      .sceneDataNames = _ExtractSceneDataNames(compiledMaterial)
+      .sceneDataNames = _ExtractSceneDataNames(compiledMaterial),
+      .imageMetadata = {}
     };
   }
 }

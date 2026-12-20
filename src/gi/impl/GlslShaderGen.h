@@ -56,7 +56,7 @@ namespace gtl
       uint32_t maxSceneDataId;
     };
 
-    bool generateMaterialInfo(const McMaterial& material, MaterialGenInfo& genInfo, bool needsAuxOutput);
+    bool generateMaterialInfo(McMaterial& material, MaterialGenInfo& genInfo, bool needsAuxOutput);
 
     static bool IsBuiltinSceneData(std::string_view name);
 

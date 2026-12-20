@@ -19,6 +19,7 @@
 #include "Gi.h"
 
 #include <gtl/mc/Backend.h>
+#include <gtl/gb/Fmt.h>
 #include <gtl/gb/Log.h>
 #include <gtl/gb/ThreadPool.h>
 #include <gtl/ggpu/DeleteQueue.h>
@@ -40,7 +41,6 @@
 #include <deque>
 #include <filesystem>
 #include <mutex>
-#include <unordered_set>
 
 namespace fs = std::filesystem;
 
@@ -553,67 +553,139 @@ namespace
         return ImgioFormat::Rg16Float;
       }
       return ImgioFormat::R16Float;
+    case ImgioFormat::Rg8Unorm:
+      return ImgioFormat::R8Unorm;
+    case ImgioFormat::Rg16Float:
+      return ImgioFormat::R16Float;
     default:
       return format;
     }
   }
 
-  void _DropConstantChannels(ImgioImage& image, GiTextureChannelInfo& channelInfo)
+  enum class GiChannelUsage
+  {
+    Constant,
+    Data,
+    Unused
+  };
+
+  std::string _ChannelUsageToString(const std::array<GiChannelUsage, 4>& usage, uint32_t channelCount)
+  {
+    auto toChar = [](GiChannelUsage usage) -> char {
+      switch (usage)
+      {
+      case GiChannelUsage::Constant:
+        return 'C';
+      case GiChannelUsage::Data:
+        return 'D';
+      case GiChannelUsage::Unused:
+        return 'U';
+      }
+      return '?';
+    };
+
+    std::string result = GB_FMT("{}{}{}{}",
+      toChar(usage[0]),
+      toChar(usage[1]),
+      toChar(usage[2]),
+      toChar(usage[3]));
+    result.resize(channelCount);
+    return result;
+  }
+
+  std::array<GiChannelUsage, 4> _DropConstantChannels(ImgioImage& image, uint8_t usedChannels, GiTextureChannelInfo& channelInfo)
   {
     constexpr static const uint32_t CHANNEL_INVALID = 0xFFu;
 
     channelInfo = GiTextureChannelInfo{};
 
+    std::array<GiChannelUsage, 4> sourceUsage;
+    sourceUsage.fill(GiChannelUsage::Unused);
+
     uint32_t channelBytes = ImgioGetFormatComponentSize(image.format);
     uint32_t channelCount = ImgioGetFormatChannelCount(image.format);
     uint32_t bytesPerPixel = channelBytes * channelCount;
 
-    if (channelCount < 3 || bytesPerPixel == 0)
+    if ((channelBytes != 1 && channelBytes != 2) || channelCount < 2 || bytesPerPixel == 0)
     {
-      return;
+      return sourceUsage;
     }
 
     size_t pixelCount = size_t(image.width) * image.height;
     if (pixelCount == 0 || image.data.size() < pixelCount * bytesPerPixel)
     {
-      return;
+      return sourceUsage;
     }
 
+    uint8_t usedMask = (usedChannels == 0xFF) ? 0x0Fu : (usedChannels & 0x0Fu);
+
+    bool constantChannel[4] = {};
     bool keepChannel[4] = {};
-    uint32_t constantCount = 0;
+    bool anyDropped = false;
     for (uint32_t c = 0; c < channelCount; c++)
     {
-      bool constant = _IsChannelConstant(image, c, channelBytes, bytesPerPixel);
-      keepChannel[c] = !constant;
-      constantCount += constant ? 1 : 0;
+      constantChannel[c] = _IsChannelConstant(image, c, channelBytes, bytesPerPixel);
+      bool used = ((usedMask >> c) & 1u) != 0;
+      keepChannel[c] = used && !constantChannel[c];
+      anyDropped = anyDropped || !keepChannel[c];
+
+      if (constantChannel[c])
+      {
+        sourceUsage[c] = GiChannelUsage::Constant;
+      }
+      else if (used)
+      {
+        sourceUsage[c] = GiChannelUsage::Data;
+      }
+      else
+      {
+        sourceUsage[c] = GiChannelUsage::Unused;
+      }
     }
 
-    if (constantCount == 0)
+    if (!anyDropped)
     {
-      return;
+      return sourceUsage;
     }
 
-    if (constantCount == channelCount)
+    uint32_t keptCount = 0;
+    for (uint32_t c = 0; c < channelCount; c++)
     {
-      keepChannel[0] = true;
+      keptCount += keepChannel[c] ? 1 : 0;
+    }
+
+    if (keptCount == 0)
+    {
+      uint32_t fallbackChannel = 0;
+      for (uint32_t c = 0; c < channelCount; c++)
+      {
+        if ((usedMask >> c) & 1u)
+        {
+          fallbackChannel = c;
+          break;
+        }
+      }
+
+      keepChannel[fallbackChannel] = true;
+      keptCount = 1;
     }
 
     std::array<uint8_t, 4> channelMap = { 0, 1, 2, 3 };
     std::array<uint32_t, 4> uintFallbacks = { 0, 0, 0, 255 };
     std::array<float, 4> floatFallbacks = { 0.0f, 0.0f, 0.0f, 1.0f };
 
-    uint32_t keptCount = 0;
+    uint32_t keptIndex = 0;
     for (uint32_t c = 0; c < 4; c++)
     {
       if (c < channelCount && keepChannel[c])
       {
-        channelMap[c] = uint8_t(keptCount++);
+        channelMap[c] = uint8_t(keptIndex++);
         continue;
       }
 
       channelMap[c] = uint8_t(CHANNEL_INVALID);
 
-      if (c >= channelCount)
+      if (c >= channelCount || !constantChannel[c])
       {
         continue;
       }
@@ -662,10 +734,12 @@ namespace
     image.format = _CompactImageFormat(image.format, keptCount);
     image.size = compactData.size();
     image.data = std::move(compactData);
+
+    return sourceUsage;
   }
 
   bool _ReadImage(const char* filePath, GiAssetReader& assetReader, ImgioImage* img,
-                  bool compactChannels, GiTextureChannelInfo* channelInfo)
+                  bool compactChannels, uint8_t usedChannels, GiTextureChannelInfo* channelInfo)
   {
     GiAsset* asset = assetReader.open(filePath);
     if (!asset)
@@ -685,16 +759,44 @@ namespace
       assert(channelInfo);
 
       uint32_t channelCount = ImgioGetFormatChannelCount(img->format);
-      _DropConstantChannels(*img, *channelInfo);
+      std::array<GiChannelUsage, 4> sourceUsage = _DropConstantChannels(*img, usedChannels, *channelInfo);
 
       if (channelInfo->channelMap != GI_CHANNEL_MAP_IDENTITY)
       {
+        std::array<GiChannelUsage, 4> resultUsage;
+        resultUsage.fill(GiChannelUsage::Unused);
+
+        for (uint32_t c = 0; c < 4; c++)
+        {
+          uint8_t src = channelInfo->channelMap[c];
+          if (src != 0xFF)
+          {
+            resultUsage[src] = sourceUsage[c];
+          }
+        }
+
         uint32_t newChannelCount = ImgioGetFormatChannelCount(img->format);
-        GB_DEBUG("remapped channels of \"{}\" ({} -> {})", filePath, channelCount, newChannelCount);
+        GB_DEBUG("remapped channels of \"{}\" ({} -> {})", filePath,
+          _ChannelUsageToString(sourceUsage, channelCount),
+          _ChannelUsageToString(resultUsage, newChannelCount));
       }
     }
 
     return loadResult;
+  }
+
+  bool _IsImageMetadataCompatible(const McImageMetadata& requested, bool requestedCompactChannels,
+                                  const McImageMetadata& cached, bool cachedCompactChannels)
+  {
+    if (requestedCompactChannels != cachedCompactChannels)
+    {
+      return false;
+    }
+
+    uint8_t requestedMask = (requested.usedChannels == 0xFF) ? 0x0Fu : (requested.usedChannels & 0x0Fu);
+    uint8_t cachedMask = (cached.usedChannels == 0xFF) ? 0x0Fu : (cached.usedChannels & 0x0Fu);
+
+    return (requestedMask & ~cachedMask) == 0;
   }
 
   enum class UvTileMode
@@ -937,7 +1039,7 @@ namespace gtl
 
   GiTextureManager::ImageUploadInfo GiTextureManager::prepareImageUpload(const ImgioImage& imageData,
                                                                           bool keepHdr,
-                                                                          bool isNormalMap,
+                                                                          bool isNormalized,
                                                                           const GiTextureChannelInfo& channelInfo)
   {
     if (_IsBlockCompressedFormat(imageData.format))
@@ -1012,7 +1114,7 @@ namespace gtl
 
     CgpuImageFormat compressedFormat;
     uint32_t blockBytes;
-    if (isNormalMap || bcChannelCount == 2)
+    if (isNormalized || bcChannelCount == 2)
     {
       compressedFormat = CgpuImageFormat::Bc5Unorm;
       blockBytes = BC_BLOCK_BYTES;
@@ -1146,8 +1248,10 @@ namespace gtl
       }
     }
 
+    McImageMetadata imageMetadata;
+
     ImgioImage imageData;
-    if (!_ReadImage(filePath, m_assetReader, &imageData, false, nullptr) ||
+    if (!_ReadImage(filePath, m_assetReader, &imageData, false, imageMetadata.usedChannels, nullptr) ||
         imageData.format == ImgioFormat::Unsupported)
     {
       return nullptr;
@@ -1156,15 +1260,16 @@ namespace gtl
     GB_LOG("read image \"{}\" ({:.2f} MiB)", filePath, imageData.size * BYTES_TO_MIB);
 
     GiTextureChannelInfo channelInfo;
-    bool isNormalMap = _IsLikelyNormalMap(imageData);
-    ImageUploadInfo uploadInfo = prepareImageUpload(imageData, keepHdr, isNormalMap, channelInfo);
+    bool isNormalized = _IsLikelyNormalMap(imageData);
+    ImageUploadInfo uploadInfo = prepareImageUpload(imageData, keepHdr, isNormalized, channelInfo);
 
-    return createImage(filePath, imageData, channelInfo, uploadInfo, isNormalMap, destroyImmediately);
+    return createImage(filePath, imageData, channelInfo, uploadInfo, imageMetadata, isNormalized, false, destroyImmediately);
   }
 
   GiImagePtr GiTextureManager::createImage(const char* filePath, const ImgioImage& imageData,
                                            const GiTextureChannelInfo& channelInfo, const ImageUploadInfo& uploadInfo,
-                                           bool isNormalMap, bool destroyImmediately)
+                                           const McImageMetadata& imageMetadata, bool isNormalized,
+                                           bool compactChannels, bool destroyImmediately)
   {
     const uint8_t* imageBytes = uploadInfo.preparedData.empty() ? imageData.data.data() : uploadInfo.preparedData.data();
 
@@ -1197,8 +1302,10 @@ namespace gtl
 
     m_fileCache[filePath] = {
       .image = std::weak_ptr<CgpuImage>(image),
-      .isNormalMap = isNormalMap,
-      .channelInfo = channelInfo
+      .imageMetadata = imageMetadata,
+      .channelInfo = channelInfo,
+      .isNormalized = isNormalized,
+      .compactChannels = compactChannels
     };
 
     return image;
@@ -1225,6 +1332,7 @@ namespace gtl
   }
 
   bool GiTextureManager::loadTextureDescriptions(const std::vector<McTextureDescription>& textureDescriptions,
+                                                 const std::vector<McImageMetadata>& imageMetadata,
                                                  std::vector<GiTextureResource>& resources)
   {
     size_t texCount = textureDescriptions.size();
@@ -1254,24 +1362,33 @@ namespace gtl
       std::string path;
       ImgioImage imageData;
       ImageUploadInfo uploadInfo;
-      bool isNormalMap = false;
+      McImageMetadata imageMetadata;
       GiTextureChannelInfo channelInfo;
+      bool isNormalized = false;
       bool compactChannels = true;
     };
 
     std::vector<ResourceLoadInfo> loadInfos(texCount);
     std::vector<LoadRequest> loadRequests;
     std::unordered_map<std::string, int32_t> pathToRequest;
-    std::vector<uint32_t> loadIndices;
-    std::unordered_set<std::string> scheduledPaths;
 
-    auto requestImage = [&](const std::string& path, bool isUvTile) -> int32_t {
+    auto requestImage = [&](const std::string& path, bool isUvTile, const McImageMetadata& metadata) -> int32_t {
       auto it = pathToRequest.find(path);
       if (it != pathToRequest.end())
       {
+        LoadRequest& request = loadRequests[it->second];
         if (isUvTile)
         {
-          loadRequests[it->second].compactChannels = false;
+          request.compactChannels = false;
+        }
+
+        if (request.imageMetadata.usedChannels == 0xFF || metadata.usedChannels == 0xFF)
+        {
+          request.imageMetadata.usedChannels = 0xFF;
+        }
+        else
+        {
+          request.imageMetadata.usedChannels |= metadata.usedChannels;
         }
 
         return it->second;
@@ -1279,24 +1396,7 @@ namespace gtl
 
       int32_t index = (int32_t) loadRequests.size();
       pathToRequest.emplace(path, index);
-      loadRequests.push_back({ .path = path, .compactChannels = !isUvTile });
-
-      auto cacheResult = m_fileCache.find(path);
-      if (cacheResult != m_fileCache.end() && cacheResult->second.image.lock())
-      {
-        GiImagePtr image = cacheResult->second.image.lock();
-        if (image)
-        {
-          GB_DEBUG("found image \"{}\" in cache", path);
-          loadRequests[index].channelInfo = cacheResult->second.channelInfo;
-          return index;
-        }
-      }
-
-      if (scheduledPaths.insert(path).second)
-      {
-        loadIndices.push_back((uint32_t) index);
-      }
+      loadRequests.push_back({ .path = path, .imageMetadata = metadata, .compactChannels = !isUvTile });
       return index;
     };
 
@@ -1310,10 +1410,12 @@ namespace gtl
         continue; // binary payload texture
       }
 
+      McImageMetadata metadata = (i < imageMetadata.size()) ? imageMetadata[i] : McImageMetadata{};
+
       UvTileMask mask = _SplitUvTileMask(textureDescription.filePath);
       if (mask.mode == UvTileMode::None)
       {
-        loadInfos[i].imageRequests.push_back(requestImage(textureDescription.filePath, false));
+        loadInfos[i].imageRequests.push_back(requestImage(textureDescription.filePath, false, metadata));
         continue;
       }
 
@@ -1358,8 +1460,33 @@ namespace gtl
       {
         uint32_t x = uint32_t(tile.u - minU);
         uint32_t y = uint32_t(tile.v - minV);
-        info.imageRequests[size_t(y) * info.uvtileWidth + x] = requestImage(tile.path, true);
+        info.imageRequests[size_t(y) * info.uvtileWidth + x] = requestImage(tile.path, true, metadata);
       }
+    }
+
+    std::vector<GiImagePtr> requestImages(loadRequests.size());
+    std::vector<uint32_t> loadIndices;
+
+    for (size_t i = 0; i < loadRequests.size(); i++)
+    {
+      LoadRequest& request = loadRequests[i];
+
+      auto cacheResult = m_fileCache.find(request.path);
+      if (cacheResult != m_fileCache.end())
+      {
+        GiImagePtr image = cacheResult->second.image.lock();
+        if (image && _IsImageMetadataCompatible(request.imageMetadata, request.compactChannels,
+                                                cacheResult->second.imageMetadata, cacheResult->second.compactChannels))
+        {
+          GB_DEBUG("found image \"{}\" in cache", request.path);
+          request.channelInfo = cacheResult->second.channelInfo;
+          request.isNormalized = cacheResult->second.isNormalized;
+          requestImages[i] = image;
+          continue;
+        }
+      }
+
+      loadIndices.push_back((uint32_t) i);
     }
 
     // Load images in parallel.
@@ -1376,15 +1503,15 @@ namespace gtl
         LoadRequest& request = loadRequests[i];
 
         bool success = _ReadImage(request.path.c_str(), m_assetReader, &request.imageData,
-                                  request.compactChannels, &request.channelInfo) &&
+                                  request.compactChannels, request.imageMetadata.usedChannels, &request.channelInfo) &&
                        request.imageData.format != ImgioFormat::Unsupported;
 
         if (success)
         {
           GB_LOG("read image \"{}\" ({:.2f} MiB)", request.path, request.imageData.size * BYTES_TO_MIB);
 
-          request.isNormalMap = _IsLikelyNormalMap(request.imageData);
-          request.uploadInfo = prepareImageUpload(request.imageData, false, request.isNormalMap, request.channelInfo);
+          request.isNormalized = _IsLikelyNormalMap(request.imageData);
+          request.uploadInfo = prepareImageUpload(request.imageData, false, request.isNormalized, request.channelInfo);
         }
         else
         {
@@ -1403,8 +1530,6 @@ namespace gtl
         readyCv.notify_all();
       });
     }
-
-    std::vector<GiImagePtr> requestImages(loadRequests.size());
 
     while (true)
     {
@@ -1427,32 +1552,10 @@ namespace gtl
 
       LoadRequest& request = loadRequests[i];
       requestImages[i] = createImage(request.path.c_str(), request.imageData, request.channelInfo,
-                                     request.uploadInfo, request.isNormalMap, false);
+                                     request.uploadInfo, request.imageMetadata, request.isNormalized,
+                                     request.compactChannels, false);
       request.imageData = {};
       request.uploadInfo = {};
-    }
-
-    std::vector<bool> requestIsNormalMap(loadRequests.size(), false);
-
-    // Resolve images that were already in the cache.
-    for (size_t i = 0; i < loadRequests.size(); i++)
-    {
-      auto cacheResult = m_fileCache.find(loadRequests[i].path);
-      if (cacheResult == m_fileCache.end())
-      {
-        continue;
-      }
-
-      if (!requestImages[i])
-      {
-        requestImages[i] = cacheResult->second.image.lock();
-      }
-
-      if (requestImages[i])
-      {
-        requestIsNormalMap[i] = cacheResult->second.isNormalMap;
-        loadRequests[i].channelInfo = cacheResult->second.channelInfo;
-      }
     }
 
     GiImagePtr fallbackImage = getFallbackImage();
@@ -1530,9 +1633,9 @@ namespace gtl
         {
           GiImagePtr image = (requestIndex >= 0) ? requestImages[requestIndex] : nullptr;
 
-          if (requestIndex >= 0 && requestIsNormalMap[requestIndex])
+          if (requestIndex >= 0 && loadRequests[requestIndex].isNormalized)
           {
-            resource.isNormalMap = true;
+            resource.isNormalized = true;
           }
 
           if (!image)
@@ -1553,7 +1656,7 @@ namespace gtl
         image = requestImages[requestIndex];
         if (requestIndex >= 0)
         {
-          resource.isNormalMap = requestIsNormalMap[requestIndex];
+          resource.isNormalized = loadRequests[requestIndex].isNormalized;
 
           const GiTextureChannelInfo& channelInfo = loadRequests[requestIndex].channelInfo;
           resource.fallbacks = channelInfo.fallbacks;
@@ -1613,7 +1716,7 @@ TEST_CASE("TextureManager.DropConstantAlphaChannelOfRgbaImage")
   ImgioImage image = _MakeTestImage({ 1, 2, 3, 10,  4, 5, 6, 10 });
   GiTextureChannelInfo channelInfo;
 
-  _DropConstantChannels(image, channelInfo);
+  _DropConstantChannels(image, 0xFF, channelInfo);
 
   CHECK(image.format == ImgioFormat::Rgb8Unorm);
   CHECK_EQ(image.data, (std::vector<uint8_t>{ 1, 2, 3, 4, 5, 6 }));
@@ -1629,7 +1732,7 @@ TEST_CASE("TextureManager.DropConstantAlphaChannelOfFloatImage")
   }, ImgioFormat::Rgba16Float);
   GiTextureChannelInfo channelInfo;
 
-  _DropConstantChannels(image, channelInfo);
+  _DropConstantChannels(image, 0xFF, channelInfo);
 
   CHECK(image.format == ImgioFormat::Rgb16Float);
   CHECK_EQ(image.data.size(), 12u);
@@ -1646,7 +1749,7 @@ TEST_CASE("TextureManager.DropTrailingConstantChannels")
   ImgioImage image = _MakeTestImage({ 1, 2, 50, 200,  3, 4, 50, 200 });
   GiTextureChannelInfo channelInfo;
 
-  _DropConstantChannels(image, channelInfo);
+  _DropConstantChannels(image, 0xFF, channelInfo);
 
   CHECK(image.format == ImgioFormat::Rg8Unorm);
   CHECK_EQ(image.data, (std::vector<uint8_t>{ 1, 2, 3, 4 }));
@@ -1660,7 +1763,7 @@ TEST_CASE("TextureManager.DropSandwichedConstantChannel")
   ImgioImage image = _MakeTestImage({ 1, 70, 3, 10,  4, 70, 6, 11 });
   GiTextureChannelInfo channelInfo;
 
-  _DropConstantChannels(image, channelInfo);
+  _DropConstantChannels(image, 0xFF, channelInfo);
 
   CHECK(image.format == ImgioFormat::Rgb8Unorm);
   CHECK_EQ(image.data, (std::vector<uint8_t>{ 1, 3, 10, 4, 6, 11 }));
@@ -1674,7 +1777,7 @@ TEST_CASE("TextureManager.DropSandwichedDataChannels")
   ImgioImage image = _MakeTestImage({ 1, 20, 3, 40,  5, 20, 6, 40 });
   GiTextureChannelInfo channelInfo;
 
-  _DropConstantChannels(image, channelInfo);
+  _DropConstantChannels(image, 0xFF, channelInfo);
 
   CHECK(image.format == ImgioFormat::Rg8Unorm);
   CHECK_EQ(image.data, (std::vector<uint8_t>{ 1, 3, 5, 6 }));
@@ -1688,7 +1791,7 @@ TEST_CASE("TextureManager.DropConstantChannelSuffix")
   ImgioImage image = _MakeTestImage({ 1, 70, 80, 90,  5, 70, 80, 90 });
   GiTextureChannelInfo channelInfo;
 
-  _DropConstantChannels(image, channelInfo);
+  _DropConstantChannels(image, 0xFF, channelInfo);
 
   CHECK(image.format == ImgioFormat::R8Unorm);
   CHECK_EQ(image.data, (std::vector<uint8_t>{ 1, 5 }));
@@ -1701,7 +1804,7 @@ TEST_CASE("TextureManager.DropConstantChannelOfRgbImage")
   ImgioImage image = _MakeTestImage({ 1, 2, 50,  3, 4, 50 }, ImgioFormat::Rgb8Unorm);
   GiTextureChannelInfo channelInfo;
 
-  _DropConstantChannels(image, channelInfo);
+  _DropConstantChannels(image, 0xFF, channelInfo);
 
   CHECK(image.format == ImgioFormat::Rg8Unorm);
   CHECK_EQ(image.data, (std::vector<uint8_t>{ 1, 2, 3, 4 }));
@@ -1714,7 +1817,7 @@ TEST_CASE("TextureManager.DropLeadingConstantChannelOfRgbImage")
   ImgioImage image = _MakeTestImage({ 70, 2, 3,  70, 5, 6 }, ImgioFormat::Rgb8Unorm);
   GiTextureChannelInfo channelInfo;
 
-  _DropConstantChannels(image, channelInfo);
+  _DropConstantChannels(image, 0xFF, channelInfo);
 
   CHECK(image.format == ImgioFormat::Rg8Unorm);
   CHECK_EQ(image.data, (std::vector<uint8_t>{ 2, 3, 5, 6 }));
@@ -1727,7 +1830,7 @@ TEST_CASE("TextureManager.DropLeadingConstantChannelOfRgbaImage")
   ImgioImage image = _MakeTestImage({ 70, 2, 3, 4,  70, 5, 6, 7 });
   GiTextureChannelInfo channelInfo;
 
-  _DropConstantChannels(image, channelInfo);
+  _DropConstantChannels(image, 0xFF, channelInfo);
 
   CHECK(image.format == ImgioFormat::Rgb8Unorm);
   CHECK_EQ(image.data, (std::vector<uint8_t>{ 2, 3, 4, 5, 6, 7 }));
@@ -1740,7 +1843,7 @@ TEST_CASE("TextureManager.KeepImageWithoutConstantChannels")
   ImgioImage image = _MakeTestImage({ 1, 2, 3, 4,  5, 6, 7, 8 });
   GiTextureChannelInfo channelInfo;
 
-  _DropConstantChannels(image, channelInfo);
+  _DropConstantChannels(image, 0xFF, channelInfo);
 
   CHECK(image.format == ImgioFormat::Rgba8Unorm);
   CHECK_EQ(image.data, (std::vector<uint8_t>{ 1, 2, 3, 4, 5, 6, 7, 8 }));
@@ -1756,7 +1859,7 @@ TEST_CASE("TextureManager.DropConstantChannelsOfFloatImage")
   }, ImgioFormat::Rgba16Float);
   GiTextureChannelInfo channelInfo;
 
-  _DropConstantChannels(image, channelInfo);
+  _DropConstantChannels(image, 0xFF, channelInfo);
 
   CHECK(image.format == ImgioFormat::Rg16Float);
   CHECK_EQ(channelInfo.channelMap, _ChannelMap(0, 1, 0xFF, 0xFF));
@@ -1772,7 +1875,7 @@ TEST_CASE("TextureManager.KeepSingleChannelImage")
   ImgioImage image = _MakeTestImage({ 1, 2 }, ImgioFormat::R8Unorm);
   GiTextureChannelInfo channelInfo;
 
-  _DropConstantChannels(image, channelInfo);
+  _DropConstantChannels(image, 0xFF, channelInfo);
 
   CHECK(image.format == ImgioFormat::R8Unorm);
   CHECK_EQ(image.data, (std::vector<uint8_t>{ 1, 2 }));
@@ -1785,7 +1888,7 @@ TEST_CASE("TextureManager.DropConstantChannelsOfFullyConstantImage")
   ImgioImage image = _MakeTestImage({ 10, 20, 30, 40,  10, 20, 30, 40 });
   GiTextureChannelInfo channelInfo;
 
-  _DropConstantChannels(image, channelInfo);
+  _DropConstantChannels(image, 0xFF, channelInfo);
 
   CHECK_EQ(image.width, 2u);
   CHECK_EQ(image.height, 1u);
@@ -1793,5 +1896,83 @@ TEST_CASE("TextureManager.DropConstantChannelsOfFullyConstantImage")
   CHECK_EQ(image.data, (std::vector<uint8_t>{ 10, 10 }));
   CHECK_EQ(channelInfo.channelMap, _ChannelMap(0, 0xFF, 0xFF, 0xFF));
   CHECK_EQ(_UintFallbacks(channelInfo), (std::vector<uint32_t>{ 0, 20, 30, 40 }));
+}
+
+TEST_CASE("TextureManager.DropUnusedChannels")
+{
+  ImgioImage image = _MakeTestImage({ 1, 2, 3, 4,  5, 6, 7, 8 });
+  GiTextureChannelInfo channelInfo;
+
+  _DropConstantChannels(image, 0x7, channelInfo);
+
+  CHECK(image.format == ImgioFormat::Rgb8Unorm);
+  CHECK_EQ(image.data, (std::vector<uint8_t>{ 1, 2, 3, 5, 6, 7 }));
+  CHECK_EQ(channelInfo.channelMap, _ChannelMap(0, 1, 2, 0xFF));
+  CHECK_EQ(_UintFallbacks(channelInfo), (std::vector<uint32_t>{ 0, 0, 0, 255 }));
+}
+
+TEST_CASE("TextureManager.DropUnusedMiddleChannel")
+{
+  ImgioImage image = _MakeTestImage({ 1, 2, 3, 4,  5, 6, 7, 8 });
+  GiTextureChannelInfo channelInfo;
+
+  _DropConstantChannels(image, 0x5, channelInfo);
+
+  CHECK(image.format == ImgioFormat::Rg8Unorm);
+  CHECK_EQ(image.data, (std::vector<uint8_t>{ 1, 3, 5, 7 }));
+  CHECK_EQ(channelInfo.channelMap, _ChannelMap(0, 0xFF, 1, 0xFF));
+  CHECK_EQ(_UintFallbacks(channelInfo), (std::vector<uint32_t>{ 0, 0, 0, 255 }));
+}
+
+TEST_CASE("TextureManager.DropAllUnusedChannelsButOne")
+{
+  ImgioImage image = _MakeTestImage({ 1, 2, 3, 4,  5, 6, 7, 8 });
+  GiTextureChannelInfo channelInfo;
+
+  _DropConstantChannels(image, 0x2, channelInfo);
+
+  CHECK(image.format == ImgioFormat::R8Unorm);
+  CHECK_EQ(image.data, (std::vector<uint8_t>{ 2, 6 }));
+  CHECK_EQ(channelInfo.channelMap, _ChannelMap(0xFF, 0, 0xFF, 0xFF));
+  CHECK_EQ(_UintFallbacks(channelInfo), (std::vector<uint32_t>{ 0, 0, 0, 255 }));
+}
+
+TEST_CASE("TextureManager.DropUsedConstantAndUnusedChannel")
+{
+  // R is data and used, G is constant and used, B is data but unused, A is constant and unused.
+  ImgioImage image = _MakeTestImage({ 1, 70, 3, 10,  4, 70, 6, 10 });
+  GiTextureChannelInfo channelInfo;
+
+  std::array<GiChannelUsage, 4> channelUsage = _DropConstantChannels(image, 0x3, channelInfo);
+
+  CHECK_EQ(_ChannelUsageToString(channelUsage, 4), "DCUC");
+  CHECK(image.format == ImgioFormat::R8Unorm);
+  CHECK_EQ(image.data, (std::vector<uint8_t>{ 1, 4 }));
+  CHECK_EQ(channelInfo.channelMap, _ChannelMap(0, 0xFF, 0xFF, 0xFF));
+  CHECK_EQ(_UintFallbacks(channelInfo), (std::vector<uint32_t>{ 0, 70, 0, 10 }));
+}
+
+TEST_CASE("TextureManager.DropUnusedChannelOfRgImage")
+{
+  ImgioImage image = _MakeTestImage({ 1, 2, 3, 4 }, ImgioFormat::Rg8Unorm);
+  GiTextureChannelInfo channelInfo;
+
+  _DropConstantChannels(image, 0x2, channelInfo);
+
+  CHECK(image.format == ImgioFormat::R8Unorm);
+  CHECK_EQ(image.data, (std::vector<uint8_t>{ 2, 4 }));
+  CHECK_EQ(channelInfo.channelMap, _ChannelMap(0xFF, 0, 0xFF, 0xFF));
+  CHECK_EQ(_UintFallbacks(channelInfo), (std::vector<uint32_t>{ 0, 0, 0, 255 }));
+}
+
+TEST_CASE("TextureManager.KeepAllUsedChannels")
+{
+  ImgioImage image = _MakeTestImage({ 1, 2, 3, 4,  5, 6, 7, 8 });
+  GiTextureChannelInfo channelInfo;
+
+  _DropConstantChannels(image, 0x0F, channelInfo);
+
+  CHECK(image.format == ImgioFormat::Rgba8Unorm);
+  CHECK_EQ(channelInfo.channelMap, GI_CHANNEL_MAP_IDENTITY);
 }
 #endif

@@ -24,6 +24,7 @@
 #include <unordered_map>
 
 #include <gtl/gb/Enum.h>
+#include <gtl/mc/Material.h>
 
 namespace gtl
 {
@@ -53,6 +54,7 @@ namespace gtl
   {
     std::string source;
     std::vector<McTextureDescription> textureDescriptions;
+    std::vector<McImageMetadata> imageMetadata;
     std::vector<std::string> stringConstants;
   };
 

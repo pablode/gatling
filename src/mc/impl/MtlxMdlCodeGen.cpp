@@ -34,6 +34,10 @@
 #include <MaterialXGenMdl/MdlShaderGenerator.h>
 #include <gtl/gb/Log.h>
 
+#include <algorithm>
+#include <unordered_map>
+#include <unordered_set>
+
 #ifdef MC_TEST_EXECUTABLE
 #include <doctest/doctest.h>
 #include <functional>
@@ -186,6 +190,446 @@ namespace
     return false;
   }
 
+  uint32_t _PopCount(uint8_t mask)
+  {
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < 4; i++)
+    {
+      count += (mask >> i) & 1u;
+    }
+    return count;
+  }
+
+  uint8_t _GetTypeChannelMask(const std::string& type)
+  {
+    if (type == "float" || type == "integer" || type == "boolean")
+    {
+      return 0x1;
+    }
+    if (type == "vector2")
+    {
+      return 0x3;
+    }
+    if (type == "color3" || type == "vector3")
+    {
+      return 0x7;
+    }
+    return 0xF;
+  }
+
+  std::string _NormalizeImagePath(std::string path)
+  {
+    std::replace(path.begin(), path.end(), '\\', '/');
+
+    if (path.size() > 2 && path[0] == '/' && path[2] == ':')
+    {
+      path.erase(0, 1);
+    }
+
+    return path;
+  }
+
+  struct _UpstreamPort
+  {
+    mx::NodePtr node;
+    std::string outputName;
+  };
+
+  struct _ImageMetadataAnalysis
+  {
+    McImageMetadataMap& metadata;
+    std::unordered_set<const mx::Node*> activeNodes;
+  };
+
+  _UpstreamPort _ResolvePort(mx::PortElementPtr port, int depth = 0)
+  {
+    if (!port || depth > 16)
+    {
+      return {};
+    }
+
+    const mx::string& nodeGraphName = port->getNodeGraphString();
+    if (!nodeGraphName.empty())
+    {
+      mx::DocumentPtr doc = port->getDocument();
+      mx::NodeGraphPtr nodeGraph = doc ? doc->getNodeGraph(nodeGraphName) : nullptr;
+      if (!nodeGraph)
+      {
+        return {};
+      }
+
+      mx::OutputPtr output;
+      const mx::string& outputString = port->getOutputString();
+      if (!outputString.empty())
+      {
+        output = nodeGraph->getOutput(outputString);
+      }
+      else if (!nodeGraph->getOutputs().empty())
+      {
+        output = nodeGraph->getOutputs()[0];
+      }
+
+      return _ResolvePort(output, depth + 1);
+    }
+
+    mx::NodePtr node = port->getConnectedNode();
+    if (!node)
+    {
+      return {};
+    }
+
+    return { node, port->getOutputString() };
+  }
+
+  std::string _GetNodeOutputType(mx::ConstNodePtr node, const std::string& outputName)
+  {
+    mx::NodeDefPtr nodeDef = node->getNodeDef();
+    if (nodeDef)
+    {
+      mx::OutputPtr output;
+      if (!outputName.empty())
+      {
+        output = nodeDef->getOutput(outputName);
+      }
+      else if (!nodeDef->getOutputs().empty())
+      {
+        output = nodeDef->getOutputs()[0];
+      }
+
+      if (output)
+      {
+        return output->getType();
+      }
+    }
+
+    return node->getType();
+  }
+
+  std::string _GetInputType(mx::InputPtr input, const _UpstreamPort& upstream)
+  {
+    if (!input->getType().empty())
+    {
+      return input->getType();
+    }
+    if (upstream.node)
+    {
+      return _GetNodeOutputType(upstream.node, upstream.outputName);
+    }
+    return "";
+  }
+
+  void _MergeImageMetadata(McImageMetadataMap& metadata, const std::string& path, uint8_t usedChannels)
+  {
+    std::string key = _NormalizeImagePath(path);
+    auto [it, inserted] = metadata.try_emplace(key, McImageMetadata{ .usedChannels = usedChannels });
+    if (inserted)
+    {
+      return;
+    }
+
+    McImageMetadata& entry = it->second;
+
+    if (entry.usedChannels == 0xFF || usedChannels == 0xFF)
+    {
+      entry.usedChannels = 0xFF;
+    }
+    else
+    {
+      entry.usedChannels |= usedChannels;
+    }
+  }
+
+  void _AnalyzeNodeOutput(mx::NodePtr node, const std::string& outputName, uint8_t mask,
+                          _ImageMetadataAnalysis& analysis);
+
+  void _AnalyzeInputPort(mx::PortElementPtr port, uint8_t mask, _ImageMetadataAnalysis& analysis)
+  {
+    if (!port || mask == 0)
+    {
+      return;
+    }
+
+    _UpstreamPort upstream = _ResolvePort(port);
+    if (!upstream.node)
+    {
+      return;
+    }
+
+    _AnalyzeNodeOutput(upstream.node, upstream.outputName, mask, analysis);
+  }
+
+  int _GetOutputIndex(mx::ConstNodePtr node, const std::string& outputName)
+  {
+    mx::NodeDefPtr nodeDef = node->getNodeDef();
+    if (nodeDef)
+    {
+      std::vector<mx::OutputPtr> outputs = nodeDef->getOutputs();
+      for (size_t i = 0; i < outputs.size(); i++)
+      {
+        if (outputs[i]->getName() == outputName)
+        {
+          return int(i);
+        }
+      }
+    }
+
+    if (outputName.empty())
+    {
+      return 0;
+    }
+
+    switch (outputName.back())
+    {
+    case 'r':
+    case 'x':
+      return 0;
+    case 'g':
+    case 'y':
+      return 1;
+    case 'b':
+    case 'z':
+      return 2;
+    case 'a':
+    case 'w':
+      return 3;
+    default:
+      return 0;
+    }
+  }
+
+  void _AddImageFile(McImageMetadataMap& metadata, mx::InputPtr fileInput, uint8_t usedChannels)
+  {
+    if (!fileInput || !fileInput->hasValueString())
+    {
+      return;
+    }
+
+    const std::string& path = fileInput->getValueString();
+    if (path.empty())
+    {
+      return;
+    }
+
+    _MergeImageMetadata(metadata, path, usedChannels);
+  }
+
+  bool _IsComponentWiseCategory(const std::string& category)
+  {
+    static const std::unordered_set<std::string> COMPONENT_WISE_CATEGORIES = {
+      "add", "subtract", "multiply", "divide", "modulo", "power",
+      "min", "max", "clamp", "absval", "floor", "ceil", "round",
+      "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
+      "sqrt", "invert", "sign", "saturate", "smoothstep", "remap",
+      "mix", "ifgreater", "ifgreatereq", "ifequal", "switch"
+    };
+    return COMPONENT_WISE_CATEGORIES.count(category) > 0;
+  }
+
+  void _AnalyzeNodeOutputImpl(mx::NodePtr node, const std::string& outputName, uint8_t mask,
+                              _ImageMetadataAnalysis& analysis)
+  {
+    const mx::string& category = node->getCategory();
+    std::string type = _GetNodeOutputType(node, outputName);
+    uint8_t outputMask = _GetTypeChannelMask(type);
+    uint8_t effectiveMask = mask & outputMask;
+
+    if (effectiveMask == 0)
+    {
+      return;
+    }
+
+    if (category == "image" || category == "tiledimage" || category == "UsdUVTexture")
+    {
+      _AddImageFile(analysis.metadata, node->getActiveInput("file"), effectiveMask);
+      return;
+    }
+
+    if (category == "latlongimage" || category == "hextiledimage")
+    {
+      _AddImageFile(analysis.metadata, node->getActiveInput("file"), outputMask);
+      return;
+    }
+
+    if (category == "triplanarprojection")
+    {
+      _AddImageFile(analysis.metadata, node->getActiveInput("filex"), outputMask);
+      _AddImageFile(analysis.metadata, node->getActiveInput("filey"), outputMask);
+      _AddImageFile(analysis.metadata, node->getActiveInput("filez"), outputMask);
+      return;
+    }
+
+    if (category == "hextilednormalmap" || category == "gltf_normalmap")
+    {
+      _AddImageFile(analysis.metadata, node->getActiveInput("file"), outputMask);
+      return;
+    }
+
+    if (category == "normalmap")
+    {
+      _AnalyzeInputPort(node->getActiveInput("in"), _GetTypeChannelMask("vector3"), analysis);
+
+      for (mx::InputPtr input : node->getActiveInputs())
+      {
+        if (input->getName() == "in")
+        {
+          continue;
+        }
+
+        _AnalyzeInputPort(input, _GetTypeChannelMask(input->getType()), analysis);
+      }
+      return;
+    }
+
+    if (category == "extract")
+    {
+      int index = 0;
+      mx::ValuePtr indexValue = node->getInputValue("index");
+      if (indexValue && indexValue->isA<int>())
+      {
+        index = indexValue->asA<int>();
+      }
+      if (index < 0 || index > 3)
+      {
+        index = 0;
+      }
+
+      _AnalyzeInputPort(node->getActiveInput("in"), uint8_t(1u << index), analysis);
+      return;
+    }
+
+    if (category == "separate2" || category == "separate3" || category == "separate4")
+    {
+      int index = _GetOutputIndex(node, outputName);
+      if (index < 0 || index > 3)
+      {
+        index = 0;
+      }
+
+      _AnalyzeInputPort(node->getActiveInput("in"), uint8_t(1u << index), analysis);
+      return;
+    }
+
+    if (category == "combine2" || category == "combine3" || category == "combine4")
+    {
+      int inputCount = category == "combine2" ? 2 : (category == "combine3" ? 3 : 4);
+      int offset = 0;
+
+      for (int i = 1; i <= inputCount; i++)
+      {
+        std::string inputName = "in" + std::to_string(i);
+        mx::InputPtr input = node->getActiveInput(inputName);
+        if (!input)
+        {
+          continue;
+        }
+
+        _UpstreamPort upstream = _ResolvePort(input);
+        std::string inputType = _GetInputType(input, upstream);
+        uint8_t inputMask = _GetTypeChannelMask(inputType);
+        uint32_t componentCount = _PopCount(inputMask);
+
+        uint8_t requestedMask = uint8_t((mask >> offset) & inputMask);
+        if (requestedMask != 0 && upstream.node)
+        {
+          _AnalyzeNodeOutput(upstream.node, upstream.outputName, requestedMask, analysis);
+        }
+
+        offset += int(componentCount);
+      }
+      return;
+    }
+
+    if (category == "convert")
+    {
+      mx::InputPtr input = node->getActiveInput("in");
+      if (!input)
+      {
+        return;
+      }
+
+      _UpstreamPort upstream = _ResolvePort(input);
+      std::string inputType = _GetInputType(input, upstream);
+      uint8_t inputMask = _GetTypeChannelMask(inputType);
+
+      uint32_t inputComponentCount = _PopCount(inputMask);
+      uint32_t outputComponentCount = _PopCount(outputMask);
+      uint8_t requestedMask = (inputComponentCount > 1 && outputComponentCount == 1)
+        ? inputMask
+        : uint8_t(mask & inputMask);
+
+      if (upstream.node && requestedMask != 0)
+      {
+        _AnalyzeNodeOutput(upstream.node, upstream.outputName, requestedMask, analysis);
+      }
+      return;
+    }
+
+    bool isComponentWise = _IsComponentWiseCategory(category);
+    uint32_t outputComponentCount = _PopCount(outputMask);
+
+    for (mx::InputPtr input : node->getActiveInputs())
+    {
+      _UpstreamPort upstream = _ResolvePort(input);
+      if (!upstream.node)
+      {
+        continue;
+      }
+
+      std::string inputType = _GetInputType(input, upstream);
+      uint8_t inputMask = _GetTypeChannelMask(inputType);
+      uint32_t inputComponentCount = _PopCount(inputMask);
+      uint8_t requestedMask = inputMask;
+
+      if (isComponentWise)
+      {
+        if (inputComponentCount == 1)
+        {
+          requestedMask = 0x1;
+        }
+        else if (inputComponentCount == outputComponentCount)
+        {
+          requestedMask = uint8_t(mask & inputMask);
+        }
+      }
+
+      if (requestedMask != 0)
+      {
+        _AnalyzeNodeOutput(upstream.node, upstream.outputName, requestedMask, analysis);
+      }
+    }
+  }
+
+  void _AnalyzeNodeOutput(mx::NodePtr node, const std::string& outputName, uint8_t mask,
+                          _ImageMetadataAnalysis& analysis)
+  {
+    if (!node || mask == 0)
+    {
+      return;
+    }
+
+    if (!analysis.activeNodes.insert(node.get()).second)
+    {
+      return;
+    }
+
+    _AnalyzeNodeOutputImpl(node, outputName, mask, analysis);
+    analysis.activeNodes.erase(node.get());
+  }
+
+  void _ExtractImageMetadata(mx::TypedElementPtr element, McImageMetadataMap& metadata)
+  {
+    metadata.clear();
+
+    mx::NodePtr node = element ? element->asA<mx::Node>() : nullptr;
+    if (!node)
+    {
+      return;
+    }
+
+    _ImageMetadataAnalysis analysis{ metadata, {} };
+    _AnalyzeNodeOutput(node, "", 0x0F, analysis);
+  }
+
   mx::TypedElementPtr _FindSurfaceShaderElement(mx::DocumentPtr doc, const char* name)
   {
     // Find material in document
@@ -259,7 +703,7 @@ namespace gtl
     m_docPatcher = std::make_shared<McMtlxDocumentPatcher>(mtlxStdLib, customNodesPath);
   }
 
-  bool McMtlxMdlCodeGen::translate(std::string_view mtlxStr, const char* name, std::string& mdlSrc, std::string& subIdentifier, McOpacityClassification& opacityClass, bool& isAnimated, bool usdPreviewSurfacePresenceOverride)
+  bool McMtlxMdlCodeGen::translate(std::string_view mtlxStr, const char* name, std::string& mdlSrc, std::string& subIdentifier, McOpacityClassification& opacityClass, bool& isAnimated, bool usdPreviewSurfacePresenceOverride, McImageMetadataMap& imageMetadataByPath)
   {
     try
     {
@@ -271,7 +715,7 @@ namespace gtl
 #endif
       mx::readFromXmlString(doc, mtlxStr.data());
 
-      return translate(doc, name, mdlSrc, subIdentifier, opacityClass, isAnimated, usdPreviewSurfacePresenceOverride);
+      return translate(doc, name, mdlSrc, subIdentifier, opacityClass, isAnimated, usdPreviewSurfacePresenceOverride, imageMetadataByPath);
     }
     catch (const std::exception& ex)
     {
@@ -280,8 +724,10 @@ namespace gtl
     }
   }
 
-  bool McMtlxMdlCodeGen::translate(const MaterialX::DocumentPtr mtlxDoc, const char* name, std::string& mdlSrc, std::string& subIdentifier, McOpacityClassification& opacityClass, bool& isAnimated, bool usdPreviewSurfacePresenceOverride)
+  bool McMtlxMdlCodeGen::translate(const MaterialX::DocumentPtr mtlxDoc, const char* name, std::string& mdlSrc, std::string& subIdentifier, McOpacityClassification& opacityClass, bool& isAnimated, bool usdPreviewSurfacePresenceOverride, McImageMetadataMap& imageMetadataByPath)
   {
+    imageMetadataByPath.clear();
+
     // Don't cache the context because it is thread-local.
     mx::GenContext context(m_shaderGen);
 
@@ -306,6 +752,8 @@ namespace gtl
         GB_ERROR("generation failed: surface shader not found");
         return false;
       }
+
+      _ExtractImageMetadata(element, imageMetadataByPath);
 
       subIdentifier = element->getName();
       opacityClass = _ClassifySurfaceShaderOpacity(element);
@@ -533,6 +981,109 @@ namespace
       CHECK_MESSAGE(actual == testCase.expected, "opacity classification mismatch: ",
         testCase.baseName, " / ", testCase.testName);
     }
+  }
+
+  TEST_CASE("MtlxMdlCodeGen.ExtractImageMetadata")
+  {
+    mx::DocumentPtr doc = mx::createDocument();
+
+    mx::NodePtr image = doc->addNode("image", "image", "color4");
+    image->addInput("file", mx::FILENAME_TYPE_STRING)->setValueString("/textures/albedo.png");
+
+    mx::NodePtr extractR = doc->addNode("extract", "extractR", "float");
+    extractR->setConnectedNode("in", image);
+    extractR->setInputValue("index", 0);
+    mx::NodePtr extractG = doc->addNode("extract", "extractG", "float");
+    extractG->setConnectedNode("in", image);
+    extractG->setInputValue("index", 1);
+    mx::NodePtr extractB = doc->addNode("extract", "extractB", "float");
+    extractB->setConnectedNode("in", image);
+    extractB->setInputValue("index", 2);
+
+    mx::NodePtr combine = doc->addNode("combine3", "combine", "color3");
+    combine->setConnectedNode("in1", extractR);
+    combine->setConnectedNode("in2", extractG);
+    combine->setConnectedNode("in3", extractB);
+
+    mx::NodePtr surface = doc->addNode("surface", "surface", "surfaceshader");
+    surface->setConnectedNode("base_color", combine);
+
+    McImageMetadataMap metadata;
+    _ExtractImageMetadata(surface, metadata);
+
+    REQUIRE_EQ(metadata.size(), 1);
+    const McImageMetadata& entry = metadata.at("/textures/albedo.png");
+    CHECK_EQ(entry.usedChannels, 0x7);
+  }
+
+  TEST_CASE("MtlxMdlCodeGen.ExtractImageMetadataThroughNormalMap")
+  {
+    mx::DocumentPtr doc = mx::createDocument();
+
+    mx::NodePtr image = doc->addNode("image", "image", "vector3");
+    image->addInput("file", mx::FILENAME_TYPE_STRING)->setValueString("/textures/normal.png");
+
+    mx::NodePtr multiply = doc->addNode("multiply", "multiply", "vector3");
+    multiply->setConnectedNode("in1", image);
+
+    mx::NodePtr normalmap = doc->addNode("normalmap", "normalmap", "vector3");
+    normalmap->setConnectedNode("in", multiply);
+
+    mx::NodePtr surface = doc->addNode("surface", "surface", "surfaceshader");
+    surface->setConnectedNode("base_color", normalmap);
+
+    McImageMetadataMap metadata;
+    _ExtractImageMetadata(surface, metadata);
+
+    REQUIRE_EQ(metadata.size(), 1);
+    CHECK_EQ(metadata.at("/textures/normal.png").usedChannels, 0x7);
+  }
+
+  TEST_CASE("MtlxMdlCodeGen.ExtractImageMetadataSeparate")
+  {
+    mx::DocumentPtr doc = mx::createDocument();
+
+    mx::NodePtr image = doc->addNode("image", "image", "color4");
+    image->addInput("file", mx::FILENAME_TYPE_STRING)->setValueString("/textures/masks.png");
+
+    mx::NodePtr separate = doc->addNode("separate4", "separate", "multioutput");
+    separate->addInput("in", "color4")->setConnectedNode(image);
+
+    mx::NodePtr surface = doc->addNode("surface", "surface", "surfaceshader");
+    mx::InputPtr maskInput = surface->addInput("base", "float");
+    maskInput->setNodeName(separate->getName());
+    maskInput->setOutputString("outg");
+
+    McImageMetadataMap metadata;
+    _ExtractImageMetadata(surface, metadata);
+
+    REQUIRE_EQ(metadata.size(), 1);
+    CHECK_EQ(metadata.at("/textures/masks.png").usedChannels, 0x2);
+  }
+
+  TEST_CASE("MtlxMdlCodeGen.ExtractImageMetadataMergesSharedFiles")
+  {
+    mx::DocumentPtr doc = mx::createDocument();
+
+    mx::NodePtr image = doc->addNode("image", "image", "color4");
+    image->addInput("file", mx::FILENAME_TYPE_STRING)->setValueString("/textures/shared.png");
+
+    mx::NodePtr extractR = doc->addNode("extract", "extractR", "float");
+    extractR->setConnectedNode("in", image);
+    extractR->setInputValue("index", 0);
+    mx::NodePtr extractB = doc->addNode("extract", "extractB", "float");
+    extractB->setConnectedNode("in", image);
+    extractB->setInputValue("index", 2);
+
+    mx::NodePtr surface = doc->addNode("surface", "surface", "surfaceshader");
+    surface->setConnectedNode("base", extractR);
+    surface->setConnectedNode("specular", extractB);
+
+    McImageMetadataMap metadata;
+    _ExtractImageMetadata(surface, metadata);
+
+    REQUIRE_EQ(metadata.size(), 1);
+    CHECK_EQ(metadata.at("/textures/shared.png").usedChannels, 0x5);
   }
 
   TEST_CASE("MtlxMdlCodeGen.HasDocumentTimeNode")

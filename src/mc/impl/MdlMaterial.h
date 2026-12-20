@@ -21,10 +21,13 @@
 
 #include <string>
 
+#include <gtl/mc/Material.h>
+
 namespace gtl
 {
   struct McMdlMaterial
   {
     mi::base::Handle<mi::neuraylib::ICompiled_material> compiledMaterial;
+    McImageMetadataMap imageMetadataByPath;
   };
 }

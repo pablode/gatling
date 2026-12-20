@@ -21,6 +21,7 @@
 
 #include <cassert>
 #include <array>
+#include <algorithm>
 #include <filesystem>
 
 #include <gtl/gb/SmallVector.h>
@@ -37,6 +38,18 @@ namespace fs = std::filesystem;
 namespace gtl
 {
   const static char* MDL_OPTION_ERROR = "error setting option";
+
+  std::string _CanonicalizeTexturePath(std::string path)
+  {
+    std::replace(path.begin(), path.end(), '\\', '/');
+
+    if (path.size() > 2 && path[0] == '/' && path[2] == ':')
+    {
+      path.erase(0, 1);
+    }
+
+    return path;
+  }
 
   const static std::array<const char*, size_t(McDf::COUNT)> DF_NAMES = {
     "surface.scattering",
@@ -69,6 +82,8 @@ namespace gtl
                              std::vector<mi::neuraylib::Target_function_description>& genFunctions,
                              std::string& glslSrc,
                              std::vector<McTextureDescription>& textureDescriptions,
+                             const McImageMetadataMap& imageMetadataByPath,
+                             std::vector<McImageMetadata>& imageMetadata,
                              std::vector<std::string>& stringConstants,
                              bool needsAuxOutput)
     {
@@ -88,7 +103,7 @@ namespace gtl
       GB_EXPECT(!backend->set_option("num_texture_results", "1"), MDL_OPTION_ERROR);
 
       return _generateGlslWithDfs(*backend, compiledMaterial, genFunctions, glslSrc,
-                                  textureDescriptions, stringConstants);
+                                  textureDescriptions, imageMetadataByPath, imageMetadata, stringConstants);
     }
 
   private:
@@ -97,6 +112,8 @@ namespace gtl
                               std::vector<mi::neuraylib::Target_function_description>& genFunctions,
                               std::string& glslSrc,
                               std::vector<McTextureDescription>& textureDescriptions,
+                              const McImageMetadataMap& imageMetadataByPath,
+                              std::vector<McImageMetadata>& imageMetadata,
                               std::vector<std::string>& stringConstants)
     {
       // Create a separate execution context for each thread.
@@ -135,10 +152,33 @@ namespace gtl
       assert(targetCode->get_ro_data_segment_count() == 0);
 
       extractTextureInfos(targetCode, textureDescriptions);
+      extractImageMetadata(imageMetadataByPath, textureDescriptions, imageMetadata);
       extractStringConstants(targetCode, stringConstants);
       glslSrc = targetCode->get_code();
 
       return true;
+    }
+
+    void extractImageMetadata(const McImageMetadataMap& imageMetadataByPath,
+                              const std::vector<McTextureDescription>& textureDescriptions,
+                              std::vector<McImageMetadata>& imageMetadata)
+    {
+      imageMetadata.resize(textureDescriptions.size());
+
+      for (size_t i = 0; i < textureDescriptions.size(); i++)
+      {
+        if (textureDescriptions[i].filePath.empty())
+        {
+          continue;
+        }
+
+        std::string path = _CanonicalizeTexturePath(textureDescriptions[i].filePath);
+        auto it = imageMetadataByPath.find(path);
+        if (it != imageMetadataByPath.end())
+        {
+          imageMetadata[i] = it->second;
+        }
+      }
     }
 
     void extractStringConstants(mi::base::Handle<const mi::neuraylib::ITarget_code> targetCode,
@@ -364,6 +404,7 @@ namespace gtl
     }
 
     return m_impl->generateGlslWithDfs(material.compiledMaterial, fDescs, result.source,
-                                       result.textureDescriptions, result.stringConstants, needsAuxOutput);
+                                       result.textureDescriptions, material.imageMetadataByPath,
+                                       result.imageMetadata, result.stringConstants, needsAuxOutput);
   }
 }

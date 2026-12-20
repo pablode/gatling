@@ -17,9 +17,11 @@
 
 #pragma once
 
+#include <stdint.h>
 #include <string>
 #include <memory>
 #include <vector>
+#include <unordered_map>
 
 namespace gtl
 {
@@ -31,6 +33,13 @@ namespace gtl
     Cutout,
     Transparent
   };
+
+  struct McImageMetadata
+  {
+    uint8_t usedChannels = 0xFF;
+  };
+
+  using McImageMetadataMap = std::unordered_map<std::string, McImageMetadata>;
 
   struct McMaterial
   {
@@ -47,5 +56,6 @@ namespace gtl
     std::shared_ptr<McMdlMaterial> mdlMaterial;
     bool requiresSceneTransforms;
     std::vector<const char*> sceneDataNames;
+    std::vector<McImageMetadata> imageMetadata;
   };
 }

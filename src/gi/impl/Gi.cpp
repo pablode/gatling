@@ -1507,6 +1507,7 @@ cleanup:
     std::vector<CgpuRtHitGroup> hitGroups;
     std::vector<CgpuShader> missShaders;
     std::vector<McTextureDescription> textureDescriptions;
+    std::vector<McImageMetadata> imageMetadata;
     std::vector<GiImageBinding> imageBindings;
     std::vector<std::pair<uint32_t, rp::TextureInfo>> textureInfoEntries;
     std::vector<HitGroupCompInfo> hitGroupCompInfos;
@@ -1589,11 +1590,17 @@ cleanup:
         {
           textureDescriptions.push_back(tr);
         }
+
+        const std::vector<McImageMetadata>& materialImageMetadata = material->mcMat->imageMetadata;
+        for (size_t j = 0; j < genInfo.textureDescriptions.size(); j++)
+        {
+          imageMetadata.push_back(j < materialImageMetadata.size() ? materialImageMetadata[j] : McImageMetadata{});
+        }
       }
 
       // 3. Upload textures and assign images to new material GPU data.
       std::vector<GiTextureResource> textureResources;
-      if (textureDescriptions.size() > 0 && !s_texSys->loadTextureDescriptions(textureDescriptions, textureResources))
+      if (textureDescriptions.size() > 0 && !s_texSys->loadTextureDescriptions(textureDescriptions, imageMetadata, textureResources))
       {
         goto cleanup;
       }

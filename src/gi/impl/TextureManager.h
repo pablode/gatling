@@ -25,6 +25,7 @@
 
 #include <gtl/cgpu/Cgpu.h>
 #include <gtl/mc/Backend.h>
+#include <gtl/mc/Material.h>
 
 namespace gtl
 {
@@ -53,7 +54,7 @@ namespace gtl
     int32_t uvtileMinV = 0;
     uint32_t uvtileWidth = 0; // 0 if this is not a uv-tile resource
     uint32_t uvtileHeight = 0;
-    bool isNormalMap = false;
+    bool isNormalized = false;
     GiChannelFallbacks fallbacks = std::array<float, 4>{ 0.0f, 0.0f, 0.0f, 0.0f };
     std::array<uint8_t, 4> channelMap = GI_CHANNEL_MAP_IDENTITY;
   };
@@ -78,6 +79,7 @@ namespace gtl
                                        bool keepHdr = false);
 
     bool loadTextureDescriptions(const std::vector<gtl::McTextureDescription>& textureDescriptions,
+                                 const std::vector<gtl::McImageMetadata>& imageMetadata,
                                  std::vector<GiTextureResource>& resources);
 
   private:
@@ -93,20 +95,23 @@ namespace gtl
     struct FileCacheEntry
     {
       std::weak_ptr<CgpuImage> image;
-      bool isNormalMap = false;
+      McImageMetadata imageMetadata;
       GiTextureChannelInfo channelInfo;
+      bool isNormalized = false;
+      bool compactChannels = true;
     };
 
     GiImagePtr makeImagePtr(bool destroyImmediately = false);
 
     GiImagePtr getFallbackImage();
 
-    ImageUploadInfo prepareImageUpload(const ImgioImage& imageData, bool keepHdr, bool isNormalMap,
+    ImageUploadInfo prepareImageUpload(const ImgioImage& imageData, bool keepHdr, bool isNormalized,
                                        const GiTextureChannelInfo& channelInfo);
 
     GiImagePtr createImage(const char* filePath, const ImgioImage& imageData,
                            const GiTextureChannelInfo& channelInfo, const ImageUploadInfo& uploadInfo,
-                           bool isNormalMap, bool destroyImmediately);
+                           const McImageMetadata& imageMetadata, bool isNormalized, bool compactChannels,
+                           bool destroyImmediately);
 
   private:
     CgpuContext* m_ctx;
