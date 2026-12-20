@@ -26,10 +26,13 @@
 #include <gtl/imgio/Imgio.h>
 
 #include <xxhash.h>
+#include <bc7enc.h>
+#include <rgbcx.h>
 
 #include <assert.h>
 #include <string.h>
 #include <inttypes.h>
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
@@ -47,6 +50,119 @@ namespace
 
   constexpr static const float BYTES_TO_MIB = 1.0f / (1024.0f * 1024.0f);
   constexpr static const uint32_t BC_BLOCK_SIZE = 4;
+  constexpr static const uint32_t BC4_BLOCK_BYTES = 8;
+  constexpr static const uint32_t BC_BLOCK_BYTES = 16;
+
+  float _ToMib(uint64_t byteCount)
+  {
+    return float(byteCount) * BYTES_TO_MIB;
+  }
+
+  const char* _ImageFormatName(CgpuImageFormat format)
+  {
+    switch (format)
+    {
+    case CgpuImageFormat::R8Unorm: return "R8Unorm";
+    case CgpuImageFormat::R8G8Unorm: return "R8G8Unorm";
+    case CgpuImageFormat::R8G8B8A8Unorm: return "R8G8B8A8Unorm";
+    case CgpuImageFormat::R16G16Sfloat: return "R16G16Sfloat";
+    case CgpuImageFormat::R16G16B16A16Sfloat: return "R16G16B16A16Sfloat";
+    case CgpuImageFormat::R32Sfloat: return "R32Sfloat";
+    case CgpuImageFormat::Bc4Unorm: return "BC4_UNORM";
+    case CgpuImageFormat::Bc5Unorm: return "BC5_UNORM";
+    case CgpuImageFormat::Bc7Unorm: return "BC7_UNORM";
+    case CgpuImageFormat::Bc7UnormSrgb: return "BC7_UNORM_SRGB";
+    default: return "Undefined";
+    }
+  }
+
+  void _GatherBlockPixels(const uint8_t* pixels, uint32_t width, uint32_t height,
+                          uint32_t blockX, uint32_t blockY, uint8_t* blockPixels)
+  {
+    for (uint32_t y = 0; y < BC_BLOCK_SIZE; y++)
+    {
+      uint32_t srcY = std::min(blockY * BC_BLOCK_SIZE + y, height - 1);
+
+      for (uint32_t x = 0; x < BC_BLOCK_SIZE; x++)
+      {
+        uint32_t srcX = std::min(blockX * BC_BLOCK_SIZE + x, width - 1);
+        const uint8_t* srcPixel = &pixels[(size_t(srcY) * width + srcX) * 4];
+        memcpy(&blockPixels[(y * BC_BLOCK_SIZE + x) * 4], srcPixel, 4);
+      }
+    }
+  }
+
+  std::vector<uint8_t> _CompressImageToBc4(const uint8_t* pixels, uint32_t width, uint32_t height,
+                                           uint32_t paddedWidth, uint32_t paddedHeight)
+  {
+    uint32_t blockCountX = paddedWidth / BC_BLOCK_SIZE;
+    uint32_t blockCountY = paddedHeight / BC_BLOCK_SIZE;
+    std::vector<uint8_t> compressedData(size_t(blockCountX) * blockCountY * BC4_BLOCK_BYTES);
+
+    uint8_t blockPixels[BC_BLOCK_SIZE * BC_BLOCK_SIZE * 4];
+
+    for (uint32_t blockY = 0; blockY < blockCountY; blockY++)
+    {
+      for (uint32_t blockX = 0; blockX < blockCountX; blockX++)
+      {
+        _GatherBlockPixels(pixels, width, height, blockX, blockY, blockPixels);
+
+        uint8_t* dstBlock = &compressedData[(size_t(blockY) * blockCountX + blockX) * BC4_BLOCK_BYTES];
+        rgbcx::encode_bc4(dstBlock, blockPixels, 4);
+      }
+    }
+
+    return compressedData;
+  }
+
+  std::vector<uint8_t> _CompressImageToBc5(const uint8_t* pixels, uint32_t width, uint32_t height,
+                                           uint32_t paddedWidth, uint32_t paddedHeight)
+  {
+    uint32_t blockCountX = paddedWidth / BC_BLOCK_SIZE;
+    uint32_t blockCountY = paddedHeight / BC_BLOCK_SIZE;
+    std::vector<uint8_t> compressedData(size_t(blockCountX) * blockCountY * BC_BLOCK_BYTES);
+
+    uint8_t blockPixels[BC_BLOCK_SIZE * BC_BLOCK_SIZE * 4];
+
+    for (uint32_t blockY = 0; blockY < blockCountY; blockY++)
+    {
+      for (uint32_t blockX = 0; blockX < blockCountX; blockX++)
+      {
+        _GatherBlockPixels(pixels, width, height, blockX, blockY, blockPixels);
+
+        uint8_t* dstBlock = &compressedData[(size_t(blockY) * blockCountX + blockX) * BC_BLOCK_BYTES];
+        rgbcx::encode_bc5(dstBlock, blockPixels, 0, 1, 4);
+      }
+    }
+
+    return compressedData;
+  }
+
+  std::vector<uint8_t> _CompressImageToBc7(const uint8_t* pixels, uint32_t width, uint32_t height,
+                                           uint32_t paddedWidth, uint32_t paddedHeight)
+  {
+    uint32_t blockCountX = paddedWidth / BC_BLOCK_SIZE;
+    uint32_t blockCountY = paddedHeight / BC_BLOCK_SIZE;
+    std::vector<uint8_t> compressedData(size_t(blockCountX) * blockCountY * BC_BLOCK_BYTES);
+
+    bc7enc_compress_block_params params;
+    bc7enc_compress_block_params_init(&params);
+
+    uint8_t blockPixels[BC_BLOCK_SIZE * BC_BLOCK_SIZE * 4];
+
+    for (uint32_t blockY = 0; blockY < blockCountY; blockY++)
+    {
+      for (uint32_t blockX = 0; blockX < blockCountX; blockX++)
+      {
+        _GatherBlockPixels(pixels, width, height, blockX, blockY, blockPixels);
+
+        uint8_t* dstBlock = &compressedData[(size_t(blockY) * blockCountX + blockX) * BC_BLOCK_BYTES];
+        bc7enc_compress_block(dstBlock, blockPixels, &params);
+      }
+    }
+
+    return compressedData;
+  }
 
   CgpuImageFormat _TranslateImageFormat(ImgioFormat format)
   {
@@ -666,7 +782,15 @@ namespace
 
 namespace gtl
 {
-  GiTextureManager::ImageUploadInfo GiTextureManager::prepareImageUpload(const ImgioImage& imageData, bool keepHdr)
+  void GiTextureManager::initialize()
+  {
+    bc7enc_compress_block_init();
+    rgbcx::init();
+  }
+
+  GiTextureManager::ImageUploadInfo GiTextureManager::prepareImageUpload(const ImgioImage& imageData,
+                                                                          bool keepHdr,
+                                                                          bool isNormalMap)
   {
     if (_IsBlockCompressedFormat(imageData.format))
     {
@@ -721,6 +845,73 @@ namespace gtl
       _ExpandImageChannels(*image, targetChannelCount, expandGreyscale, uploadInfo.preparedData);
       uploadInfo.size = uploadInfo.preparedData.size();
     }
+
+    if (componentSize != 1)
+    {
+      return uploadInfo;
+    }
+
+    uint32_t bcChannelCount = 4;
+    if (uploadInfo.format == CgpuImageFormat::R8Unorm)
+    {
+      bcChannelCount = 1;
+    }
+    else if (uploadInfo.format == CgpuImageFormat::R8G8Unorm)
+    {
+      bcChannelCount = 2;
+    }
+
+    CgpuImageFormat compressedFormat;
+    uint32_t blockBytes;
+    if (isNormalMap || bcChannelCount == 2)
+    {
+      compressedFormat = CgpuImageFormat::Bc5Unorm;
+      blockBytes = BC_BLOCK_BYTES;
+    }
+    else if (bcChannelCount == 1)
+    {
+      compressedFormat = CgpuImageFormat::Bc4Unorm;
+      blockBytes = BC4_BLOCK_BYTES;
+    }
+    else
+    {
+      compressedFormat = CgpuImageFormat::Bc7Unorm;
+      blockBytes = BC_BLOCK_BYTES;
+    }
+
+    uint32_t paddedWidth = (image->width + BC_BLOCK_SIZE - 1) / BC_BLOCK_SIZE * BC_BLOCK_SIZE;
+    uint32_t paddedHeight = (image->height + BC_BLOCK_SIZE - 1) / BC_BLOCK_SIZE * BC_BLOCK_SIZE;
+    size_t compressedSize = size_t(paddedWidth / BC_BLOCK_SIZE) * (paddedHeight / BC_BLOCK_SIZE) * blockBytes;
+
+    if (compressedSize >= uploadInfo.size)
+    {
+      return uploadInfo;
+    }
+
+    if (uploadInfo.format != CgpuImageFormat::R8G8B8A8Unorm)
+    {
+      _ExpandImageChannels(*image, 4, false, uploadInfo.preparedData);
+    }
+
+    const uint8_t* pixels = uploadInfo.preparedData.empty() ? image->data.data() : uploadInfo.preparedData.data();
+
+    if (compressedFormat == CgpuImageFormat::Bc4Unorm)
+    {
+      uploadInfo.preparedData = _CompressImageToBc4(pixels, image->width, image->height, paddedWidth, paddedHeight);
+    }
+    else if (compressedFormat == CgpuImageFormat::Bc5Unorm)
+    {
+      uploadInfo.preparedData = _CompressImageToBc5(pixels, image->width, image->height, paddedWidth, paddedHeight);
+    }
+    else
+    {
+      uploadInfo.preparedData = _CompressImageToBc7(pixels, image->width, image->height, paddedWidth, paddedHeight);
+    }
+
+    uploadInfo.format = compressedFormat;
+    uploadInfo.width = paddedWidth;
+    uploadInfo.height = paddedHeight;
+    uploadInfo.size = uploadInfo.preparedData.size();
 
     return uploadInfo;
   }
@@ -814,13 +1005,14 @@ namespace gtl
 
     GB_LOG("read image \"{}\" ({:.2f} MiB)", filePath, imageData.size * BYTES_TO_MIB);
 
-    ImageUploadInfo uploadInfo = prepareImageUpload(imageData, keepHdr);
+    bool isNormalMap = _IsLikelyNormalMap(imageData);
+    ImageUploadInfo uploadInfo = prepareImageUpload(imageData, keepHdr, isNormalMap);
 
-    return createImage(filePath, imageData, uploadInfo, destroyImmediately);
+    return createImage(filePath, imageData, uploadInfo, isNormalMap, destroyImmediately);
   }
 
   GiImagePtr GiTextureManager::createImage(const char* filePath, const ImgioImage& imageData,
-                                           const ImageUploadInfo& uploadInfo, bool destroyImmediately)
+                                           const ImageUploadInfo& uploadInfo, bool isNormalMap, bool destroyImmediately)
   {
     const uint8_t* imageBytes = uploadInfo.preparedData.empty() ? imageData.data.data() : uploadInfo.preparedData.data();
 
@@ -842,7 +1034,16 @@ namespace gtl
       return nullptr;
     }
 
-    m_fileCache[filePath] = { .image = std::weak_ptr<CgpuImage>(image), .isNormalMap = _IsLikelyNormalMap(imageData) };
+    if (uploadInfo.format == CgpuImageFormat::Bc4Unorm ||
+        uploadInfo.format == CgpuImageFormat::Bc5Unorm ||
+        uploadInfo.format == CgpuImageFormat::Bc7Unorm ||
+        uploadInfo.format == CgpuImageFormat::Bc7UnormSrgb)
+    {
+      GB_DEBUG("compressed image \"{}\" to {} ({:.2f} MiB -> {:.2f} MiB)", filePath,
+        _ImageFormatName(uploadInfo.format), _ToMib(imageData.size), _ToMib(uploadInfo.size));
+    }
+
+    m_fileCache[filePath] = { .image = std::weak_ptr<CgpuImage>(image), .isNormalMap = isNormalMap };
 
     return image;
   }
@@ -897,6 +1098,7 @@ namespace gtl
       std::string path;
       ImgioImage imageData;
       ImageUploadInfo uploadInfo;
+      bool isNormalMap = false;
     };
 
     std::vector<ResourceLoadInfo> loadInfos(texCount);
@@ -1011,7 +1213,9 @@ namespace gtl
         if (success)
         {
           GB_LOG("read image \"{}\" ({:.2f} MiB)", request.path, request.imageData.size * BYTES_TO_MIB);
-          request.uploadInfo = prepareImageUpload(request.imageData, false);
+
+          request.isNormalMap = _IsLikelyNormalMap(request.imageData);
+          request.uploadInfo = prepareImageUpload(request.imageData, false, request.isNormalMap);
         }
         else
         {
@@ -1053,7 +1257,7 @@ namespace gtl
       readyCv.notify_all(); // wake workers waiting for a free ready slot.
 
       LoadRequest& request = loadRequests[i];
-      requestImages[i] = createImage(request.path.c_str(), request.imageData, request.uploadInfo, false);
+      requestImages[i] = createImage(request.path.c_str(), request.imageData, request.uploadInfo, request.isNormalMap, false);
       request.imageData = {};
       request.uploadInfo = {};
     }

@@ -98,7 +98,6 @@ namespace gtl
   };
 
   static constexpr CgpuImageFormat CGPU_REQUIRED_IMAGE_FORMATS[] = {
-    // all values from the enum
     CgpuImageFormat::R8Unorm,
     CgpuImageFormat::R8G8Unorm,
     CgpuImageFormat::R8G8B8A8Unorm,

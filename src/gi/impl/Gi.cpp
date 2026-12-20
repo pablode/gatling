@@ -528,6 +528,8 @@ namespace gtl
     s_aggregateAssetReader = std::make_unique<GiAggregateAssetReader>();
     s_aggregateAssetReader->addAssetReader(s_mmapAssetReader.get());
 
+    GiTextureManager::initialize();
+
     s_texSys = std::make_unique<GiTextureManager>(s_ctx, *s_aggregateAssetReader, *s_stager, *s_deleteQueue, *s_threadPool);
 
 #ifdef GI_SHADER_HOTLOADING

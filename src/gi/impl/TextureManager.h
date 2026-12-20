@@ -47,6 +47,8 @@ namespace gtl
   class GiTextureManager
   {
   public:
+    static void initialize();
+
     GiTextureManager(CgpuContext* ctx, GiAssetReader& assetReader, gtl::GgpuStager& stager,
                      GgpuDeleteQueue& deleteQueue, GbThreadPool& threadPool);
 
@@ -84,10 +86,10 @@ namespace gtl
 
     GiImagePtr getFallbackImage();
 
-    ImageUploadInfo prepareImageUpload(const ImgioImage& imageData, bool keepHdr);
+    ImageUploadInfo prepareImageUpload(const ImgioImage& imageData, bool keepHdr, bool isNormalMap);
 
     GiImagePtr createImage(const char* filePath, const ImgioImage& imageData,
-                           const ImageUploadInfo& uploadInfo, bool destroyImmediately);
+                           const ImageUploadInfo& uploadInfo, bool isNormalMap, bool destroyImmediately);
 
   private:
     CgpuContext* m_ctx;
